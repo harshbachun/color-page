@@ -1,11 +1,12 @@
-// The floating chrome around the grading screen: top bar, the target-node picker, settings sheet, toast.
+// The floating chrome around the grading screen: top bar, the target-node picker, toast.
+// Settings lives in ./settings/SettingsSheet.tsx (Material 3, loaded lazily).
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { Cable, Film, Layers, Minus, Monitor, Plus, Redo2, Settings, Undo2, Wifi, WifiOff, X } from 'lucide-react';
+import { Cable, Film, Layers, Minus, Monitor, Plus, Redo2, Settings, Undo2, Wifi, WifiOff } from 'lucide-react';
 import type { Bridge, BridgeStatus } from '../bridge/bridge';
 import type { LinkRoute } from '../shared/protocol';
-import { redo, revertToPushed, undo, updateSettings, useStore } from '../state/store';
+import { redo, undo, useStore } from '../state/store';
 
-const ROUTE_HINT: Record<LinkRoute | 'none', string> = {
+export const ROUTE_HINT: Record<LinkRoute | 'none', string> = {
   usb: 'Connected to the PC by the USB cable (adb).',
   'wireless-debugging': 'Connected to the PC through wireless debugging (adb over Wi-Fi).',
   wifi: "Connected to the PC over Wi-Fi, at the PC's network address. Plug in USB for faster frames.",
@@ -13,11 +14,11 @@ const ROUTE_HINT: Record<LinkRoute | 'none', string> = {
   none: 'Tablet ↔ PC link',
 };
 
-function RouteIcon({ route, connected }: { route?: LinkRoute; connected: boolean }) {
-  if (!connected) return <WifiOff size={15} />;
-  if (route === 'usb') return <Cable size={15} />;
-  if (route === 'pc') return <Monitor size={15} />;
-  return <Wifi size={15} />;
+export function RouteIcon({ route, connected, size = 15 }: { route?: LinkRoute; connected: boolean; size?: number }) {
+  if (!connected) return <WifiOff size={size} />;
+  if (route === 'usb') return <Cable size={size} />;
+  if (route === 'pc') return <Monitor size={size} />;
+  return <Wifi size={size} />;
 }
 
 // ---- Top bar ----------------------------------------------------------------------------------------
@@ -63,7 +64,7 @@ export function TopBar({ bridge, onSettings }: { bridge: Bridge; onSettings: () 
 }
 
 /** The node Color Page writes to on the current clip, with what Resolve says about it. */
-function targetNode(st: BridgeStatus) {
+export function targetNode(st: BridgeStatus) {
   const nodes = st.resolve.nodes;
   if (!st.resolve.connected || !nodes?.length) return null;
   const index = Math.min(st.session.node, nodes.length);
@@ -84,76 +85,6 @@ export function NodeTarget({ bridge, compact = false }: { bridge: Bridge; compac
       <div className="stepper">
         <button className="icon-btn" aria-label="Previous node" disabled={!t || t.index <= 1} onClick={() => t && bridge.setTarget(t.index - 1)}><Minus size={18} /></button>
         <button className="icon-btn" aria-label="Next node" disabled={!t || t.index >= t.count} onClick={() => t && bridge.setTarget(t.index + 1)}><Plus size={18} /></button>
-      </div>
-    </div>
-  );
-}
-
-// ---- Settings sheet ---------------------------------------------------------------------------------
-
-export function SettingsSheet({ bridge, onClose }: { bridge: Bridge; onClose: () => void }) {
-  const settings = useStore((s) => s.settings);
-  const st = useSyncExternalStore(bridge.subscribe, bridge.status);
-  const [closing, setClosing] = useState(false);
-  const close = () => { setClosing(true); window.setTimeout(onClose, 180); };
-  return (
-    <div className={`sheet-scrim ${closing ? 'closing' : ''}`} onPointerDown={(e) => { if (e.target === e.currentTarget) close(); }}>
-      <div className="settings" role="dialog" aria-label="Settings">
-        <div className="settings-head">
-          <h2>Settings</h2>
-          <button className="icon-btn" onClick={close} aria-label="Close"><X size={20} /></button>
-        </div>
-        <section className="group">
-          <h3>Connection</h3>
-          <div className="row"><span>PC</span><b>{st.linkLabel}</b></div>
-          {st.route && <p className="note">{ROUTE_HINT[st.route]}</p>}
-          <div className="row"><span>DaVinci Resolve</span><b>{st.resolve.connected ? st.resolve.product ?? 'Connected' : 'Not linked'}</b></div>
-          {!st.resolve.connected && <p className="note">{st.resolve.hint ?? 'Waiting for the PC.'}</p>}
-          <div className="row-actions">
-            <button className="pill" disabled={!st.resolve.connected} onClick={() => bridge.action('openColorPage')}>Open Color page in Resolve</button>
-            <button className="pill danger" onClick={() => { bridge.action('unpair'); close(); }}>Unpair this tablet</button>
-          </div>
-        </section>
-        <section className="group">
-          <h3>Grading in Resolve</h3>
-          <NodeTarget bridge={bridge} />
-          <p className="note">Send a frame: on Resolve's Color page, right-click the viewer › Grab Still (or Get frame here).
-            Grade it here; Push to Resolve writes Lift, Gamma, Gain, Offset and Saturation to this node of the frame's clip,
-            as an ASC CDL (the only grade Resolve's scripting API can write). Resolve shows them as that node's Lift, Gamma,
-            Gain and Saturation; Offset arrives folded into Lift and Gain. A push replaces those values on the node, so keep
-            a node for Color Page, ideally the last one: the tablet's preview applies the grade on top of the frame.</p>
-          <div className="row-actions">
-            <button className="pill" onClick={() => { revertToPushed(); close(); }}>Back to the grade in Resolve</button>
-          </div>
-        </section>
-        <section className="group">
-          <h3>Controls</h3>
-          <label className="row">
-            <span>Drag sensitivity</span>
-            <input type="range" min={0.4} max={2} step={0.1} value={settings.sensitivity}
-              onChange={(e) => updateSettings({ sensitivity: Number(e.target.value) })} />
-            <b className="tnum">{settings.sensitivity.toFixed(1)}×</b>
-          </label>
-          <label className="row">
-            <span>Precision speed</span>
-            <input type="range" min={0.05} max={0.5} step={0.05} value={settings.precisionFactor}
-              onChange={(e) => updateSettings({ precisionFactor: Number(e.target.value) })} />
-            <b className="tnum">{Math.round(settings.precisionFactor * 100)}%</b>
-          </label>
-          <label className="row">
-            <span>Haptic ticks</span>
-            <input type="checkbox" className="switch" checked={settings.haptics} onChange={(e) => updateSettings({ haptics: e.target.checked })} />
-          </label>
-        </section>
-        <section className="group">
-          <h3>Gestures</h3>
-          <ul className="help">
-            <li><b>Drag</b> a wheel or a value to adjust it</li>
-            <li><b>Double-tap</b> a wheel, jog strip or value to reset it</li>
-            <li><b>Long-press</b> a value to type an exact number</li>
-            <li><b>Precision</b> slows every control down for fine work</li>
-          </ul>
-        </section>
       </div>
     </div>
   );

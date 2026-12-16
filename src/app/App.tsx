@@ -1,10 +1,19 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Bridge } from '../bridge/bridge';
-import { SettingsSheet, Toast, TopBar } from '../components/Chrome';
+import { Toast, TopBar } from '../components/Chrome';
 import { NumericPadHost } from '../components/NumericPad';
 import { OneTimeCode } from '../components/OneTimeCode';
 import { push, redo, toggleBefore, togglePrecision, undo } from '../state/store';
 import { GradeView } from '../workspaces/Grade';
+
+// Settings (Material 3 components) is its own chunk: fetched when the app is idle, so it opens at once
+// without making the app's first load bigger.
+const loadSettings = () => import('../components/settings/SettingsSheet');
+const SettingsSheet = lazy(loadSettings);
+if (typeof window !== 'undefined') {
+  const idle = (window as Window & { requestIdleCallback?: (f: () => void) => void }).requestIdleCallback;
+  if (idle) idle(() => void loadSettings()); else window.setTimeout(() => void loadSettings(), 2000);
+}
 
 /** How long the "Connected" capsule stays before the app replaces the pairing screen (as in CodeDeck):
  *  the fuse settles in ~600 ms, then the word gets about half a second to be read. */
@@ -76,7 +85,7 @@ export function App({ bridge }: { bridge: Bridge }) {
       )}
       <Toast />
       <NumericPadHost />
-      {settings && <SettingsSheet bridge={bridge} onClose={() => setSettings(false)} />}
+      {settings && <Suspense fallback={null}><SettingsSheet bridge={bridge} onClose={() => setSettings(false)} /></Suspense>}
     </div>
   );
 }

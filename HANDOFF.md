@@ -1,7 +1,7 @@
 # Color Page: handoff (17 Dec 2026)
 
-Read this first, then `README.md` and `docs/`. Everything below was true at commit `1e386ca`
-(tag `v1.1.1`), the latest release.
+Read this first, then `README.md` and `docs/`. Everything below was true at tag `v1.1.2`, the latest
+release (17 Dec 2026).
 
 ## What it is
 
@@ -31,7 +31,7 @@ Measured, not assumed: the export includes the grade; CDL maps to Primaries as s
 power p→Gamma −0.2·log2(p), offset o→Lift o/2 and Gain += o, saturation k→50·k. Details in
 `docs/RESOLVE_INTEGRATION.md`.
 
-## Connection (v1.1.1, latest work)
+## Connection (since v1.1.1)
 
 - Routes, in order: `adb reverse` 127.0.0.1:47620 (USB or wireless debugging), a typed address, the
   PC's remembered Wi-Fi addresses. One pairing (6-digit code, 2 min) covers all routes.
@@ -69,7 +69,7 @@ npm run resolve:install  # copies the link script into Resolve's Scripts/Utility
 ## Releasing
 
 1. Bump `package.json` `version`, and in `android/build.ps1` the `$Name` and `--version-code`
-   (now **5**, next is 6) / `--version-name`. Then `npm install --package-lock-only`.
+   (now **6**, next is 7) / `--version-name`. Then `npm install --package-lock-only`.
 2. `npm test`, `npm run build`, delete `android/build`, `npm run android:build`
    → `android/build/color-page-<version>.apk` (debug-signed, no Gradle).
 3. Commit, push, `git tag -a v<version>`, push the tag, `gh release create v<version> <apk> --latest`
@@ -91,6 +91,7 @@ keep plain semver unless told otherwise.
 | `src/state/store.ts`, `frames.ts` | Store: grade, undo per clip, frame, push state, `canMove()`; frame loading |
 | `src/render/renderer.ts` | WebGL2 CDL renderer + 480 px graded sample for scopes |
 | `src/components/`, `src/workspaces/Grade.tsx`, `Scopes.tsx` | UI: top bar (route pill), viewer, wheels, scopes, Push |
+| `src/components/settings/` | Settings, in real Material 3 components (`@material/web`) with an M3 dark theme from the app's accent; its own lazy chunk (~31 KB gzip, prefetched when idle). Its scrim is the app's only blur |
 | `android/` | Java WebView shell, route candidates, token storage, USB move; `build.ps1` |
 | `preview/`, `src/preview/` | The tablet-frame preview page |
 
@@ -104,10 +105,18 @@ keep plain semver unless told otherwise.
 - Commit and push only when asked. Test on the PC first.
 - Previews always inside the tablet frame.
 
+## v1.1.2: Material 3 Settings
+
+- Settings rebuilt in Material 3 (`@material/web` 2.5.0, the user asked for real M3 components; only
+  the used components are imported). Two-column M3 dialog that fits 1280×776 without scrolling;
+  background dimmed to 62% with a 14 px blur. Checked in the tablet-frame preview. Not yet seen on the
+  tablet (watch blur cost on its GPU when opening Settings). No Android shell change; the APK was
+  rebuilt only to carry the version.
+
 ## Open issues and loose ends
 
-- The tablet runs the v1.1.1 build but its app info says "1.0-beta" (same version code 5). Installing
-  `color-page-1.1.1.apk` fixes the name; ask first.
+- The tablet's installed APK says "1.0-beta" (version code 5, same shell as 1.1.1/1.1.2). Installing
+  `color-page-1.1.2.apk` fixes the name; ask first. The web app (Settings) reaches it without a reinstall.
 - The companion once exited by itself with code 4 and no message (16 Dec, after 21:29). Cause unknown;
   watch for it.
 - Windows USB selective suspend is on; if the cable keeps dropping, offer to turn it off (system
@@ -118,4 +127,4 @@ keep plain semver unless told otherwise.
 
 ## No open request
 
-v1.1.1 is released and everything is committed. Ask the user what to do next.
+v1.1.2 is released and everything is committed. Ask the user what to do next.

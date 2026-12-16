@@ -1,7 +1,7 @@
 {
   "name": "color-page",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Touch colour-grading companion for DaVinci Resolve's Color page (tablet web app + PC preview).",
   "type": "module",
   "scripts": {
@@ -17,6 +17,7 @@
     "tablet": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/connect-tablet.ps1"
   },
   "dependencies": {
+    "@material/web": "^2.5.0",
     "lucide-react": "^1.89.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

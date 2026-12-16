@@ -1,0 +1,137 @@
+/* Settings: Material 3 dark theme for @material/web, an M3 dialog surface, and the scrim.
+   Colour roles are the M3 dark scheme for seed #0a84ff (the app's accent), so the M3 components
+   (switch, slider, buttons, lists) read as one family with the rest of the app. */
+
+.m3 {
+  --md-sys-color-primary: #a6c8ff;
+  --md-sys-color-on-primary: #00315f;
+  --md-sys-color-primary-container: #004786;
+  --md-sys-color-on-primary-container: #d5e3ff;
+  --md-sys-color-secondary: #bcc7dc;
+  --md-sys-color-on-secondary: #263141;
+  --md-sys-color-secondary-container: #3d4758;
+  --md-sys-color-on-secondary-container: #d8e3f8;
+  --md-sys-color-tertiary: #dabde2;
+  --md-sys-color-on-tertiary: #3d2946;
+  --md-sys-color-error: #ffb4ab;
+  --md-sys-color-on-error: #690005;
+  --md-sys-color-error-container: #93000a;
+  --md-sys-color-on-error-container: #ffdad6;
+  --md-sys-color-surface: #111318;
+  --md-sys-color-on-surface: #e2e2e9;
+  --md-sys-color-surface-variant: #43474e;
+  --md-sys-color-on-surface-variant: #c4c6d0;
+  --md-sys-color-surface-container-lowest: #0c0e13;
+  --md-sys-color-surface-container-low: #191c20;
+  --md-sys-color-surface-container: #1d2024;
+  --md-sys-color-surface-container-high: #282a2f;
+  --md-sys-color-surface-container-highest: #33353a;
+  --md-sys-color-outline: #8e9099;
+  --md-sys-color-outline-variant: #43474e;
+  --md-sys-color-inverse-surface: #e2e2e9;
+  --md-sys-color-inverse-on-surface: #2e3036;
+  --md-sys-color-scrim: #000000;
+  --md-sys-color-shadow: #000000;
+  --md-ref-typeface-brand: system-ui, Roboto, sans-serif;
+  --md-ref-typeface-plain: system-ui, Roboto, sans-serif;
+
+  /* Lists sit on the dialog surface, not their own. */
+  --md-list-container-color: transparent;
+  --md-list-item-container-color: transparent;
+  --md-list-item-top-space: 10px;
+  --md-list-item-bottom-space: 10px;
+  --md-list-item-leading-space: 4px;
+  --md-list-item-trailing-space: 4px;
+  --md-list-item-supporting-text-color: var(--md-sys-color-on-surface-variant);
+  --md-list-item-trailing-supporting-text-size: 14px;
+  --md-list-item-trailing-supporting-text-color: var(--md-sys-color-primary);
+  --md-divider-color: var(--md-sys-color-outline-variant);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--md-ref-typeface-plain);
+}
+
+/* Scrim: darker than M3's default 32%, with a blur, so the grading screen recedes while Settings is
+   open. The blur is a fixed radius (only opacity animates): the screen behind is static while the
+   dialog is up, so the tablet's GPU blurs it once rather than every frame. */
+.m3-scrim {
+  position: absolute; inset: 0; z-index: 30;
+  display: grid; place-items: center;
+  background: rgb(0 0 0 / 0.62);
+  -webkit-backdrop-filter: blur(14px) saturate(0.85);
+  backdrop-filter: blur(14px) saturate(0.85);
+  animation: m3-fade 0.2s cubic-bezier(0.2, 0, 0, 1) both;
+}
+.m3-scrim.closing { animation: m3-fade-out 0.2s cubic-bezier(0.3, 0, 1, 1) both; }
+.m3-scrim.closing .m3-dialog { animation: m3-dialog-out 0.2s cubic-bezier(0.3, 0, 1, 1) both; }
+@keyframes m3-fade { from { opacity: 0; } }
+@keyframes m3-fade-out { to { opacity: 0; } }
+
+/* M3 basic dialog surface: surface-container-high, extra-large shape (28 px), level 3 elevation. */
+.m3-dialog {
+  width: min(1000px, calc(100% - 64px));
+  max-height: calc(100% - 48px);
+  display: flex; flex-direction: column;
+  background: var(--md-sys-color-surface-container-high);
+  border-radius: 28px;
+  box-shadow: 0 4px 8px 3px rgb(0 0 0 / 0.15), 0 1px 3px rgb(0 0 0 / 0.3);
+  overflow: hidden;
+  animation: m3-dialog-in 0.32s cubic-bezier(0.05, 0.7, 0.1, 1) both;
+  transform-origin: top center;
+}
+@keyframes m3-dialog-in { from { opacity: 0; transform: translateY(-16px) scale(0.98); } }
+@keyframes m3-dialog-out { to { opacity: 0; transform: translateY(-8px) scale(0.98); } }
+
+.m3-dialog-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 20px 16px 8px 24px;
+}
+.m3-dialog-head h2 { margin: 0; font-size: 24px; line-height: 32px; font-weight: 400; }
+
+.m3-dialog-body {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px;
+  padding: 0 24px 24px; overflow: auto; overscroll-behavior: contain;
+}
+.m3-col { min-width: 0; display: flex; flex-direction: column; }
+.m3-col md-divider { margin: 8px 0; }
+
+.m3-section {
+  margin: 12px 0 2px; font-size: 14px; line-height: 20px; font-weight: 500; letter-spacing: 0.1px;
+  color: var(--md-sys-color-primary);
+}
+.m3-lead {
+  width: 40px; height: 40px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);
+}
+.m3-lead.ok { background: #1f3d2a; color: #9ef0b3; }
+.m3-node { font-size: 16px; font-weight: 600; background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container); }
+.m3-stepper { display: flex; gap: 8px; }
+
+.m3-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
+.m3-danger {
+  --md-outlined-button-label-text-color: var(--md-sys-color-error);
+  --md-outlined-button-hover-label-text-color: var(--md-sys-color-error);
+  --md-outlined-button-focus-label-text-color: var(--md-sys-color-error);
+  --md-outlined-button-pressed-label-text-color: var(--md-sys-color-error);
+  --md-outlined-button-icon-color: var(--md-sys-color-error);
+  --md-outlined-button-hover-icon-color: var(--md-sys-color-error);
+  --md-outlined-button-pressed-icon-color: var(--md-sys-color-error);
+  --md-outlined-button-focus-icon-color: var(--md-sys-color-error);
+  --md-outlined-button-pressed-state-layer-color: var(--md-sys-color-error);
+  --md-outlined-button-hover-state-layer-color: var(--md-sys-color-error);
+}
+.m3-note {
+  margin: 4px 0 4px 4px; font-size: 14px; line-height: 20px; letter-spacing: 0.25px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.m3-slider-row { padding: 8px 4px 0; }
+.m3-slider-text { display: flex; justify-content: space-between; font-size: 16px; line-height: 24px; }
+.m3-slider-text b { font-weight: 500; color: var(--md-sys-color-primary); }
+.m3-slider-row md-slider { width: calc(100% + 16px); margin: 0 -8px; }
+
+.m3-dense { --md-list-item-top-space: 6px; --md-list-item-bottom-space: 6px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .m3-scrim, .m3-dialog, .m3-scrim.closing, .m3-scrim.closing .m3-dialog { animation-duration: 0.01s; }
+}
