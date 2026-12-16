@@ -1,12 +1,13 @@
 # Backlog
 
-Candidate features. Not implemented unless the README's "What works" table says so.
+Candidate features. Not implemented unless the README says so.
 
 ## Next milestone (recommended)
 
 Done: PC companion with pairing and WebSocket; Resolve link script; full-resolution frames from Grab
 Still or the tablet, graded live on the tablet's GPU with live scopes; push to Resolve; per-clip grades;
-Android shell with USB / wireless debugging / Wi-Fi routes. Removed as having no Resolve route: HDR,
+Android shell with USB / wireless debugging / Wi-Fi routes; USB route kept up by the companion
+(`companion/adb.ts`), Wi-Fi to USB hand-over, route shown in the status pill (1.1.1). Removed as having no Resolve route: HDR,
 Curves, Qualifiers, Windows, Temp/Tint/Contrast/Pivot/Color Boost/Shadows/Highlights.
 
 1. **Panel-emulation research spike**: can the PC bridge appear to Resolve as a supported colour panel
@@ -27,13 +28,11 @@ Curves, Qualifiers, Windows, Temp/Tint/Contrast/Pivot/Color Boost/Shadows/Highli
 - Custom curves: soft clip, spline editing; Hue vs Hue, Hue vs Sat, Lum vs Sat
 - Qualifiers (HSL/RGB/Luma/3D)
 - Power Windows (circle/linear/polygon/curve) and tracking
-- Scopes from a real frame (waveform, parade, vectorscope, histogram)
-- Node navigation; clip navigation (prev/next, grab still)
-- Before/After split comparison
+- Node navigation; clip navigation (prev/next)
+- Before/After split comparison (Before toggle exists; a split view does not)
 - Customisable control layouts; saved workspaces
 - Macro controls
 - Haptic feedback tuning (detents at defaults)
 - Custom gesture mapping (two-finger wheel = master, etc.)
 - Numerical adjustment panels for every control
-- Android WebView shell (reuse CodeDeck's)
 - An original app icon (current one is Blackmagic's Color page glyph)

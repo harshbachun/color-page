@@ -105,6 +105,7 @@ with PyMuPDF).
 
 ## Docs
 
+- [Handoff: current state, how to run and release, open issues](HANDOFF.md)
 - [Architecture and decisions](docs/ARCHITECTURE.md)
 - [Resolve integration research](docs/RESOLVE_INTEGRATION.md)
 - [Backlog](docs/BACKLOG.md)
