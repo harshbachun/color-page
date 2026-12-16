@@ -1,13 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Bridge } from '../bridge/bridge';
-import { PreviewThumb, SettingsSheet, Toast, Toolbar, TopBar, WORKSPACES, WorkspaceNav } from '../components/Chrome';
+import { SettingsSheet, Toast, TopBar } from '../components/Chrome';
 import { NumericPadHost } from '../components/NumericPad';
 import { OneTimeCode } from '../components/OneTimeCode';
-import { redo, togglePrecision, undo, useStore, type WorkspaceId } from '../state/store';
-import { Primaries } from '../workspaces/Primaries';
-import { Scopes } from '../workspaces/Scopes';
-
-const VIEWS: Record<WorkspaceId, (p: { bridge: Bridge }) => React.JSX.Element> = { primaries: Primaries, scopes: Scopes };
+import { push, redo, toggleBefore, togglePrecision, undo } from '../state/store';
+import { GradeView } from '../workspaces/Grade';
 
 /** How long the "Connected" capsule stays before the app replaces the pairing screen (as in CodeDeck):
  *  the fuse settles in ~600 ms, then the word gets about half a second to be read. */
@@ -43,21 +40,17 @@ export function App({ bridge }: { bridge: Bridge }) {
     else setPairHold(false);
     return ok;
   };
-  const ws = useStore((s) => s.workspace);
-  const bypass = useStore((s) => s.bypass);
   const [settings, setSettings] = useState(false);
-  // slide direction follows the tab order, like a paged view
-  const prev = useRef(ws);
-  const idx = (id: WorkspaceId) => WORKSPACES.findIndex((w) => w.id === id);
-  const dir = idx(ws) >= idx(prev.current) ? 'fwd' : 'back';
-  useEffect(() => { prev.current = ws; }, [ws]);
 
   // keyboard shortcuts for the PC preview (the tablet has none)
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.shiftKey ? redo : undo)(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
-      else if (e.key === 'p' && !e.ctrlKey && !(e.target instanceof HTMLInputElement)) togglePrecision();
+      else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); push(); }
+      else if (e.target instanceof HTMLInputElement || e.ctrlKey || e.metaKey) return;
+      else if (e.key === 'p') togglePrecision();
+      else if (e.key === 'b') toggleBefore();
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
@@ -65,21 +58,15 @@ export function App({ bridge }: { bridge: Bridge }) {
 
   if (!link.paired || pairHold) return <div className="app"><PairScreen error={link.pairError} verify={verify} /></div>;
 
-  const View = VIEWS[ws];
   const r = link.resolve;
-  const notReady = link.link !== 'connected' ? { title: link.linkLabel, text: 'Waiting for the Color Page companion on the PC (npm run companion).' }
-    : !r.connected ? { title: 'Resolve is not linked', text: r.hint ?? 'In Resolve: Workspace › Scripts › Color Page Link.' }
-    : !r.clip ? { title: 'No clip', text: 'Open a timeline in Resolve and select a clip.' }
-    : null;
+  // Without the PC nothing works; without Resolve a frame already here can still be graded.
+  const notReady = link.link !== 'connected' ? { title: link.linkLabel, text: 'Waiting for the Color Page companion on the PC (npm run companion).' } : null;
   return (
-    <div className={`app app-enter ${bypass ? 'bypassed' : ''} ${notReady ? 'not-ready' : ''}`}>
+    <div className={`app app-enter ${notReady ? 'not-ready' : ''}`}>
       <TopBar bridge={bridge} onSettings={() => setSettings(true)} />
-      <WorkspaceNav />
-      <main className="workspace" key={ws} data-dir={dir}>
-        <View bridge={bridge} />
+      <main className="workspace">
+        <GradeView bridge={bridge} />
       </main>
-      <PreviewThumb bridge={bridge} />
-      <Toolbar />
       {notReady && (
         <div className="ready-card" role="status">
           <h2>{notReady.title}</h2>

@@ -1,22 +1,30 @@
 # Color Page
 
-A touchscreen companion for **DaVinci Resolve's Color page**: a Galaxy Tab A9+ becomes a set of colour
-wheels for Resolve, with an iPadOS-style dark interface designed for fingers first. The Windows PC runs
+A touchscreen companion for **DaVinci Resolve's Color page**: a Galaxy Tab A9+ becomes a grading surface
+for Resolve: frames from Resolve, graded on the tablet, pushed back, with an iPadOS-style dark interface designed for fingers first. The Windows PC runs
 Resolve and a small companion server; the tablet app talks to it over USB/wireless debugging or Wi-Fi.
 
 Sister project of [CodeDeck](https://github.com/harshbachun/codedeck-vscode) (same tablet, same stack).
 
 ## What it does
 
+1. **Send a frame from Resolve.** On the Color page, right-click the viewer › **Grab Still** (Resolve's
+   own menu item: scripts cannot add menu items). The frame under the playhead reaches the tablet at
+   full resolution (a 1080p frame in about a second). "Get frame" on the tablet does the same without
+   adding a still to the gallery.
+2. **Grade it on the tablet.** Lift, Gamma, Gain, Offset and Saturation change the frame live, on the
+   tablet's GPU, with live parade, waveform, vectorscope and histogram beside it. Pinch or double-tap to
+   zoom; Before shows the frame without the tablet's grade. Nothing changes in Resolve yet.
+3. **Push to Resolve.** The grade is written to the frame's clip (even if Resolve has moved to another
+   clip since) as an ASC CDL on the node you picked. Resolve then shows the tablet's numbers in that
+   node's Lift, Gamma, Gain and Saturation; Offset arrives folded into Lift and Gain.
+
 | | |
 |---|---|
-| **Lift, Gamma, Gain, Offset** wheels + **Saturation** | Written to Resolve as an ASC CDL on one node of the current clip. Lift, Gamma, Gain and Saturation show in Resolve with the tablet's numbers; Offset arrives folded into Lift and Gain |
-| Target node | Pick the node Color Page writes to (same number on every clip). Resolve's API cannot add nodes, so keep one for Color Page; the tablet shows whether the node is empty |
-| Per-clip memory | Resolve's API cannot read a grade back, so the companion remembers what Color Page wrote to each clip and loads it when the clip comes up in Resolve |
-| Bypass | Switches the target node off and on in Resolve |
-| Image & Scopes | Resolve's thumbnail of the current clip (Color page only), with parade, waveform, vectorscope and histogram drawn from it |
-| Status | Project, clip (index/count, name), page, node; open the Color page from the tablet |
-| Undo / Redo / Reset | On the tablet, per clip; each step is written to Resolve |
+| Target node | Same number on every clip. Resolve's API cannot add nodes, so keep one for Color Page, ideally the last: the tablet previews the grade on top of the frame |
+| Per-clip memory | Each clip keeps its grade and undo history on the tablet. The companion remembers what was pushed to each clip (Resolve cannot read a grade back) and a new frame of that clip starts from it |
+| No double grade | When a frame is sent from a clip Color Page already pushed to, its node is set to neutral for the export and restored right after, so the tablet does not apply its grade twice |
+| Status | Project, the clip in Resolve, page, node; open the Color page from the tablet |
 
 Not available, because Resolve's scripting API has no route for them: Contrast, Pivot, Temp/Tint and the
 other Primaries parameters, HDR wheels, curves, qualifiers, windows, and Resolve's own viewer and scopes.
@@ -56,8 +64,13 @@ npm run tablet -- -Install
 ```
 
 It installs the APK, runs `adb reverse tcp:47620 tcp:47620` and opens the app. Later, `npm run tablet`
-(without `-Install`) only links and opens it. Without adb, type `http://<pc-ip>:47620/` on the app's
-waiting page.
+(without `-Install`) only links and opens it.
+
+The app reaches the PC by whichever route answers, in this order: adb (USB or wireless debugging,
+after `npm run tablet`), an address typed on the waiting page, then the PC's Wi-Fi addresses, which it
+learns the first time it connects. So once it has connected once, it also works over plain Wi-Fi (same
+network as the PC, no adb). If a route dies mid-grade, the app notices within about 15 s and switches to
+one that works; one pairing covers every route.
 
 ## Use
 
@@ -68,9 +81,13 @@ npm run companion
 1. Start the companion. It prints a 6-digit pairing code (a new one every 2 minutes).
 2. In Resolve: **Workspace › Scripts › Color Page Link** (once per Resolve session).
 3. On the tablet, type the code once. The tablet stays paired.
-4. Pick the node to write to (bottom right of Primaries, or Settings), and grade.
+4. On Resolve's Color page, right-click the viewer › **Grab Still**. Grade on the tablet, then
+   **Push to Resolve**.
 
-The companion keeps its data in `%USERPROFILE%\.color-page` (paired tablets, per-clip grades, the link key).
+Pick the node to write to beside the Push button (or in Settings). Keyboard in the PC preview: Ctrl+Z /
+Ctrl+Y, B (Before), P (Precision), Ctrl+Enter (push).
+
+The companion keeps its data in `%USERPROFILE%\.color-page` (paired tablets, the grades pushed per clip, the link key, the last frames sent).
 
 ## Develop
 

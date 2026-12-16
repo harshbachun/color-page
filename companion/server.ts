@@ -1,46 +1,57 @@
 // Color Page companion: the PC side. Run with `npm run companion` (Node 24 runs this TypeScript as is).
 //
-//  tablet app ──HTTP pair / WebSocket──▶ this server ◀──HTTP poll── "Color Page Link" script inside Resolve
+//  tablet app ──HTTP pair / WebSocket / frame PNG──▶ this server ◀──HTTP poll── "Color Page Link" in Resolve
 //
 // Pairing and auth follow CodeDeck's companion: a 6-digit one-time code (2 min, 5 tries) is redeemed at
 // POST /api/pair for a random token; only the token's sha256 is stored; the WebSocket's first message
-// must carry the token. Host and Origin headers are checked (DNS rebinding). Resolve's scripting API
-// is not reachable from outside Resolve on the free edition, so Resolve is reached through a script
-// the user starts from Resolve (Workspace > Scripts > Color Page Link), which polls /api/link on
-// loopback with a per-install key.
+// must carry the token, and frame downloads carry it as a Bearer token. Host and Origin headers are
+// checked (DNS rebinding). Resolve's scripting API is not reachable from outside Resolve on the free
+// edition, so Resolve is reached through a script the user starts from Resolve (Workspace > Scripts >
+// Color Page Link), which polls /api/link on loopback with a per-install key.
 //
-// Grading: Resolve's API cannot read a grade back, so the companion remembers, per clip, what Color
-// Page wrote there (~/.color-page/grades.json) and hands it to the tablet when that clip comes up.
+// Workflow: a frame reaches the tablet when the user grabs a still in Resolve (right-click the viewer >
+// Grab Still: the link sees the gallery grow) or taps "Get frame" on the tablet. The link exports the
+// current frame at full resolution; this server repacks the PNG smaller and the tablet downloads it.
+// The tablet grades it locally; "Push to Resolve" writes the grade to the frame's clip as a CDL.
+// Resolve's API cannot read a grade back, so the companion remembers what it pushed to each clip
+// (~/.color-page/grades.json): the tablet starts from it, and the next export of that clip sets that
+// node to neutral so the tablet does not see Color Page's own grade twice.
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import * as zlib from 'node:zlib';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
-  COMPANION_PORT, HEALTH_PATH, PAIR_PATH, PROTOCOL_VERSION, ROUTED_PARAMS, ROUTED_WHEELS, WS_PATH,
-  type ClientMessage, type ClipGrade, type ResolveState, type ServerMessage, type Session,
+  COMPANION_PORT, FRAME_PATH, HEALTH_PATH, PAIR_PATH, PROTOCOL_VERSION, WS_PATH,
+  type ClientMessage, type ClipGrade, type FrameInfo, type ResolveState, type ServerMessage, type Session,
 } from '../src/shared/protocol.ts';
-import { cdlFromGrade, neutralClipGrade } from './cdl.ts';
+import { cdlFromGrade, type Cdl } from './cdl.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
 // In the user's home, readable by both this process and the script Resolve runs.
 const DATA = path.join(os.homedir(), '.color-page');
+const FRAMES = path.join(DATA, 'frames');
 const DEVICES_FILE = path.join(DATA, 'devices.json');
 const GRADES_FILE = path.join(DATA, 'grades.json');
 const SETTINGS_FILE = path.join(DATA, 'settings.json');
 const LINK_FILE = path.join(DATA, 'link.json');
 const LINK_PATH = '/api/link';
+/** CP_PORT: run on another port (e.g. a second companion for testing); the tablet app expects 47620. */
+const PORT = Number(process.env.CP_PORT) || COMPANION_PORT;
 /** Must match LINK_VERSION in resolve/Color Page Link.py; an older script is told to stop. */
-const LINK_VERSION = 2;
+const LINK_VERSION = 4;
 const CODE_TTL_MS = 120_000;
 const LINK_STALE_MS = 2500;
+const KEEP_FRAMES = 3;
 const RUN_LINK = 'In Resolve: Workspace › Scripts › Color Page Link';
 
 const log = (s: string) => console.log(`${new Date().toLocaleTimeString()}  ${s}`);
-fs.mkdirSync(DATA, { recursive: true });
+fs.mkdirSync(FRAMES, { recursive: true });
 const readJsonFile = <T>(file: string, fallback: T): T => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
 const writeJsonFile = (file: string, v: unknown) => fs.writeFileSync(file, JSON.stringify(v, null, 2));
 
@@ -90,153 +101,210 @@ function findDevice(token: string): Device | null {
   return found;
 }
 
-// ── grades Color Page wrote, per clip; and where it writes ───────────────────────────────────────
-/** unsynced: changed here but not yet confirmed written to Resolve (resent when the clip comes back). */
-interface Stored { grade: ClipGrade; bypass: boolean; node: number; updated: number; unsynced?: boolean }
+// ── grades Color Page pushed, per clip; and where it writes ──────────────────────────────────────
+/** `unsynced` only appears in files from 1.0 (live sending): such a grade may not be in Resolve. */
+interface Stored { grade: ClipGrade; node: number; updated: number; unsynced?: boolean }
 const grades: Record<string, Stored> = readJsonFile(GRADES_FILE, {});
 const settings: { node: number } = { node: 1, ...readJsonFile(SETTINGS_FILE, {}) };
-let saveTimer: NodeJS.Timeout | undefined;
-const saveGrades = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => writeJsonFile(GRADES_FILE, grades), 500); };
+const pushedTo = (clipId: string | undefined): Stored | null => {
+  const s = clipId ? grades[clipId] : undefined;
+  return s && !s.unsynced ? s : null;
+};
+const cdlStrings = (c: Cdl) => {
+  const f = (v: number[]) => v.map((x) => x.toFixed(5)).join(' ');
+  return { Slope: f(c.slope), Offset: f(c.offset), Power: f(c.power), Saturation: c.saturation.toFixed(5) };
+};
+
+// ── frames for the tablet ────────────────────────────────────────────────────────────────────────
+interface StoredFrame { info: FrameInfo; file: string }
+const frames: StoredFrame[] = []; // newest last
+const currentFrame = () => frames.at(-1) ?? null;
+
+const inflate = promisify(zlib.inflate), deflate = promisify(zlib.deflate);
+/** Resolve writes PNGs uncompressed (6 MB for HD, 25 MB for UHD); recompressing the image data
+ *  losslessly makes them several times smaller for Wi-Fi. Returns the width/height from IHDR. */
+async function repackPng(file: string): Promise<{ width: number; height: number; bytes: number }> {
+  const buf = fs.readFileSync(file);
+  if (buf.length < 33 || buf.toString('latin1', 12, 16) !== 'IHDR') throw new Error('not a PNG');
+  const width = buf.readUInt32BE(16), height = buf.readUInt32BE(20);
+  const before: Buffer[] = [], after: Buffer[] = [], idat: Buffer[] = [];
+  for (let i = 8; i + 12 <= buf.length;) {
+    const len = buf.readUInt32BE(i), type = buf.toString('latin1', i + 4, i + 8);
+    const chunk = buf.subarray(i, i + 12 + len);
+    if (type === 'IDAT') idat.push(buf.subarray(i + 8, i + 8 + len));
+    else (idat.length ? after : before).push(chunk);
+    i += 12 + len;
+  }
+  const packed = await deflate(await inflate(Buffer.concat(idat)), { level: 6 });
+  if (packed.length >= Buffer.concat(idat).length) return { width, height, bytes: buf.length };
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(packed.length, 0);
+  head.write('IDAT', 4, 'latin1');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(zlib.crc32(packed, zlib.crc32('IDAT')) >>> 0, 0);
+  const out = Buffer.concat([buf.subarray(0, 8), ...before, head, packed, crc, ...after]);
+  fs.writeFileSync(file, out);
+  return { width, height, bytes: out.length };
+}
+
+function forgetOldFrames() {
+  while (frames.length > KEEP_FRAMES) {
+    const old = frames.shift()!;
+    fs.rm(old.file, { force: true }, () => {});
+  }
+}
+// Frames from an earlier run are not served (their ids are gone); clear them out.
+for (const f of fs.readdirSync(FRAMES)) if (f.endsWith('.png')) fs.rmSync(path.join(FRAMES, f), { force: true });
 
 // ── Resolve link (state from the in-Resolve script, commands back to it) ─────────────────────────
 const link = readJsonFile<{ port: number; key: string } | null>(LINK_FILE, null)
-  ?? { port: COMPANION_PORT, key: randomBytes(24).toString('base64url') };
-link.port = COMPANION_PORT;
+  ?? { port: PORT, key: randomBytes(24).toString('base64url') };
+link.port = PORT;
 writeJsonFile(LINK_FILE, link);
 
 let resolveState: ResolveState = { connected: false, hint: RUN_LINK };
 let lastPoll = 0;
 let staleLinkSeen = false;
-let currentClip: string | null = null;
-let cdlDirty = false;
-let bypassWanted: boolean | null = null;
-let thumbWanted = false, thumbInFlight = false, lastThumb = 0;
+let lastGrabs: number | null = null;
+let captureWanted: FrameInfo['source'] | null = null;
+let capture: { id: string; source: FrameInfo['source']; since: number } | null = null;
 const queued: { op: string; [k: string]: unknown }[] = [];
-const cdlInFlight = new Map<string, string>(); // command id -> clip id
+const pushes = new Map<string, { clipId: string; clipName: string; grade: ClipGrade; node: number }>();
 let lastError = '';
 
 const linkAlive = () => Date.now() - lastPoll < LINK_STALE_MS;
 const publicResolveState = (): ResolveState => (linkAlive() ? resolveState : {
   connected: false, hint: staleLinkSeen ? 'Color Page was updated: run Color Page Link again in Resolve (Workspace › Scripts)' : RUN_LINK,
 });
-const nodeCount = () => resolveState.nodes?.length ?? 0;
-const targetNode = () => Math.max(1, Math.min(settings.node, Math.max(1, nodeCount())));
 
 function session(): Session {
-  const s = currentClip ? grades[currentClip] : undefined;
-  return { clipId: currentClip, grade: s?.grade ?? null, node: targetNode(), bypass: s?.bypass ?? false };
+  const f = currentFrame()?.info ?? null;
+  return { node: settings.node, frame: f, pushed: pushedTo(f?.clipId)?.grade ?? null, capturing: !!capture || !!captureWanted };
 }
 
 // ── WebSocket clients ─────────────────────────────────────────────────────────────────────────────
 const clients = new Set<WebSocket>();
 const send = (ws: WebSocket, m: ServerMessage) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
 const broadcast = (m: ServerMessage) => clients.forEach((c) => send(c, m));
+const broadcastSession = () => broadcast({ type: 'session', session: session() });
+
 function reportError(message: string) {
   if (message === lastError) return;
   lastError = message;
   log(`Resolve: ${message}`);
   broadcast({ type: 'error', message });
+  setTimeout(() => { if (lastError === message) lastError = ''; }, 4000); // the same problem may come back later
 }
 let lastStateJson = '';
 setInterval(() => { // push Resolve state when it changes (and when the link drops)
   const st = publicResolveState();
   const j = JSON.stringify(st);
   if (j !== lastStateJson) { lastStateJson = j; broadcast({ type: 'resolve', state: st }); }
-  if (clients.size && linkAlive() && Date.now() - lastThumb > 3000) thumbWanted = true; // catch edits made in Resolve
+  if (capture && Date.now() - capture.since > 20_000) { capture = null; reportError('Resolve did not answer the frame export'); broadcastSession(); }
 }, 250);
 
+function wantCapture(source: FrameInfo['source']) {
+  if (!linkAlive()) return reportError('Resolve is not linked. ' + RUN_LINK);
+  captureWanted = source;
+  broadcastSession();
+}
+
 function onClientMessage(m: ClientMessage) {
-  if (m.type === 'control') {
-    if (!currentClip) return reportError('No clip is selected in Resolve.');
-    const c = m.change;
-    const s = grades[currentClip] ??= { grade: neutralClipGrade(), bypass: false, node: targetNode(), updated: 0 };
-    if (c.kind === 'wheel' && (ROUTED_WHEELS as string[]).includes(c.id)) s.grade.wheels[c.id as keyof ClipGrade['wheels']] = c.value;
-    else if (c.kind === 'param' && (ROUTED_PARAMS as string[]).includes(c.id)) s.grade.saturation = c.value;
-    else return;
-    s.node = targetNode();
-    s.updated = Date.now();
-    s.unsynced = true;
-    cdlDirty = true;
-    saveGrades();
-  } else if (m.type === 'action') {
+  if (m.type === 'action') {
     if (m.action === 'openColorPage') queued.push({ op: 'openPage', page: 'color' });
-    if (m.action === 'refreshFrame') thumbWanted = true;
+    if (m.action === 'grabFrame') wantCapture('tablet');
   } else if (m.type === 'target') {
     settings.node = Math.max(1, Math.min(99, Math.round(m.node) || 1));
     writeJsonFile(SETTINGS_FILE, settings);
     log(`Writing to node ${settings.node}`);
-    broadcast({ type: 'session', session: session() });
-  } else if (m.type === 'bypass') {
-    if (!currentClip) return;
-    const s = grades[currentClip] ??= { grade: neutralClipGrade(), bypass: false, node: targetNode(), updated: Date.now() };
-    s.bypass = !!m.enabled;
-    bypassWanted = s.bypass;
-    saveGrades();
-    broadcast({ type: 'session', session: session() });
+    broadcastSession();
+  } else if (m.type === 'push') {
+    const f = frames.find((x) => x.info.id === m.frameId)?.info;
+    if (!f) return broadcast({ type: 'error', message: 'That frame is no longer on the PC: send the frame again' });
+    if (!linkAlive()) return broadcast({ type: 'pushResult', ok: false, clipId: f.clipId, clipName: f.clipName, node: settings.node, error: 'Resolve is not linked' });
+    const id = randomUUID();
+    pushes.set(id, { clipId: f.clipId, clipName: f.clipName, grade: m.grade, node: settings.node });
+    queued.push({ op: 'cdl', id, clip: f.clipId, node: settings.node, ...cdlFromGrade(m.grade) });
   }
 }
 
 /** Commands for the link script on this poll. */
 function commandsForLink(): unknown[] {
   const out: unknown[] = queued.splice(0);
-  if (currentClip && cdlDirty) {
-    const s = grades[currentClip];
-    if (s) {
-      const id = randomUUID();
-      cdlInFlight.set(id, currentClip);
-      out.push({ op: 'cdl', id, clip: currentClip, node: s.node, ...cdlFromGrade(s.grade) });
-    }
-    cdlDirty = false;
-    thumbWanted = true;
-  }
-  if (currentClip && bypassWanted !== null) {
-    out.push({ op: 'nodeEnabled', clip: currentClip, node: targetNode(), enabled: !bypassWanted });
-    bypassWanted = null;
-    thumbWanted = true;
-  }
-  // One thumbnail at a time, at most ~4 a second, only on the Color page (the only page Resolve gives one).
-  if (thumbWanted && !thumbInFlight && clients.size && resolveState.page === 'color' && Date.now() - lastThumb > 250) {
-    out.push({ op: 'thumb' });
-    thumbInFlight = true;
-    thumbWanted = false;
-    lastThumb = Date.now();
+  if (captureWanted && !capture) {
+    const id = randomUUID();
+    const clip = resolveState.clip?.id;
+    const p = pushedTo(clip);
+    // Color Page's node is set to neutral for the export only when Color Page wrote it.
+    const neutral = clip && p ? { clip, node: p.node, restore: cdlStrings(cdlFromGrade(p.grade)) } : null;
+    out.push({ op: 'capture', id, neutral });
+    capture = { id, source: captureWanted, since: Date.now() };
+    captureWanted = null;
   }
   return out;
 }
 
-function onLinkPoll(body: { version?: number; state?: ResolveState; results?: any[] }): unknown {
+async function onCaptured(r: any) {
+  const c = capture;
+  if (!c || r.id !== c.id) return;
+  capture = null;
+  if (!r.ok) { reportError(r.error ?? 'The frame export failed'); broadcastSession(); return; }
+  try {
+    const file = path.resolve(String(r.path));
+    if (path.dirname(file) !== path.resolve(FRAMES)) throw new Error('unexpected frame path');
+    const t0 = Date.now();
+    const { width, height, bytes } = await repackPng(file);
+    const clip = r.clip ?? {};
+    const info: FrameInfo = {
+      id: c.id, clipId: String(clip.id), clipName: String(clip.name ?? ''), index: Number(clip.index) || 0, count: Number(clip.count) || 0,
+      timecode: clip.timecode, width, height, bytes, at: Date.now(), source: c.source, neutralised: !!r.neutralised,
+    };
+    frames.push({ info, file });
+    forgetOldFrames();
+    log(`Frame for the tablet: ${info.clipName} ${info.timecode ?? ''} ${width}×${height}, ${(bytes / 1e6).toFixed(1)} MB (packed in ${Date.now() - t0} ms)${info.neutralised ? ', Color Page node neutral' : ''}`);
+    broadcastSession();
+  } catch (e) {
+    reportError(`Could not read the exported frame: ${(e as Error).message}`);
+    broadcastSession();
+  }
+}
+
+function onLinkPoll(body: { version?: number; state?: ResolveState & { grabs?: number }; results?: any[] }): unknown {
   if (body.version !== LINK_VERSION) {
     if (!staleLinkSeen) log('An older Color Page Link is running in Resolve: told it to stop. Run it again from Workspace › Scripts.');
     staleLinkSeen = true;
     return { stop: true, reason: 'Color Page was updated. Run Workspace > Scripts > Color Page Link again.' };
   }
-  if (!linkAlive()) { log(`Resolve linked: ${body.state?.product ?? 'Resolve'}`); thumbWanted = true; }
+  if (!linkAlive()) { log(`Resolve linked: ${body.state?.product ?? 'Resolve'}`); lastGrabs = null; }
   staleLinkSeen = false;
   lastPoll = Date.now();
-  const prevPage = resolveState.page;
-  resolveState = { ...body.state, connected: true };
-  if (resolveState.page === 'color' && prevPage !== 'color') thumbWanted = true;
-  const clip = resolveState.clip?.id ?? null;
-  if (clip !== currentClip) {
-    currentClip = clip;
-    cdlDirty = !!(clip && grades[clip]?.unsynced); // finish a write the last clip switch cut off
-    bypassWanted = null;
-    thumbWanted = true;
-    broadcast({ type: 'session', session: session() });
+  const { grabs, ...state } = body.state ?? {};
+  resolveState = { ...state, connected: true };
+  // A Grab Still in Resolve (the gallery's album grew): send that frame to the tablet.
+  if (typeof grabs === 'number') {
+    if (lastGrabs !== null && grabs > lastGrabs) { log('Grab Still in Resolve: sending the frame to the tablet'); wantCapture('still'); }
+    lastGrabs = grabs;
   }
   for (const r of body.results ?? []) {
+    if (r.op === 'capture') { void onCaptured(r); continue; }
     if (r.op === 'cdl') {
-      const clipId = cdlInFlight.get(r.id);
-      cdlInFlight.delete(r.id);
-      if (r.ok && clipId && grades[clipId] && !cdlDirty) { grades[clipId].unsynced = false; saveGrades(); }
+      const p = pushes.get(r.id);
+      pushes.delete(r.id);
+      if (!p) continue;
+      if (r.ok) {
+        grades[p.clipId] = { grade: p.grade, node: p.node, updated: Date.now() };
+        writeJsonFile(GRADES_FILE, grades);
+        log(`Pushed to ${p.clipName}, node ${p.node}`);
+        broadcast({ type: 'pushResult', ok: true, clipId: p.clipId, clipName: p.clipName, node: p.node });
+        broadcastSession();
+      } else {
+        log(`Push to ${p.clipName} failed: ${r.error}`);
+        broadcast({ type: 'pushResult', ok: false, clipId: p.clipId, clipName: p.clipName, node: p.node, error: r.error ?? 'Resolve refused it' });
+      }
+      continue;
     }
-    if (r.op === 'thumb') {
-      thumbInFlight = false;
-      if (r.ok && r.thumb && currentClip) broadcast({ type: 'frame', clipId: currentClip, width: r.thumb.width, height: r.thumb.height, data: r.thumb.data });
-    } else if (r.ok === false && r.error) reportError(r.error);
-    else if (r.ok) lastError = '';
+    if (r.ok === false && r.error) reportError(r.error);
   }
-  if (thumbInFlight && Date.now() - lastThumb > 3000) thumbInFlight = false; // a lost answer
   return { commands: commandsForLink() };
 }
 
@@ -261,7 +329,11 @@ const server = http.createServer(async (req, res) => {
     if (!hostAllowed(req.headers.host) || !originAllowed(req.headers.origin)) return reply(res, 403, { error: 'host' });
     const url = new URL(req.url ?? '/', 'http://x');
 
-    if (url.pathname === HEALTH_PATH) return reply(res, 200, { app: 'color-page', protocol: PROTOCOL_VERSION, resolve: linkAlive() });
+    // `lan`: the Android shell remembers these, so it can reach this PC over Wi-Fi when adb (USB or
+    // wireless debugging) is not linking it.
+    if (url.pathname === HEALTH_PATH) {
+      return reply(res, 200, { app: 'color-page', protocol: PROTOCOL_VERSION, resolve: linkAlive(), port: PORT, lan: lanAddresses() });
+    }
 
     if (url.pathname === PAIR_PATH && req.method === 'POST') {
       const body = await readJson(req, 1000);
@@ -275,11 +347,22 @@ const server = http.createServer(async (req, res) => {
       return reply(res, 200, { token, deviceId: d.id });
     }
 
+    // A frame's PNG, for a paired tablet.
+    if (url.pathname.startsWith(FRAME_PATH) && req.method === 'GET') {
+      const token = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
+      if (!token || !findDevice(token)) return reply(res, 401, { error: 'token' });
+      const f = frames.find((x) => x.info.id === url.pathname.slice(FRAME_PATH.length));
+      if (!f || !fs.existsSync(f.file)) return reply(res, 404, { error: 'frame' });
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': fs.statSync(f.file).size, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+      fs.createReadStream(f.file).pipe(res);
+      return;
+    }
+
     // The in-Resolve link script: loopback + key. Body = Resolve state + results; reply = commands.
     if (url.pathname === LINK_PATH && req.method === 'POST') {
       const key = Buffer.from(String(req.headers['x-link-key'] ?? '')), want = Buffer.from(link.key);
       if (!isLoopbackPeer(req) || key.length !== want.length || !timingSafeEqual(key, want)) return reply(res, 403, { error: 'key' });
-      return reply(res, 200, onLinkPoll(await readJson(req, 16_000_000)));
+      return reply(res, 200, onLinkPoll(await readJson(req, 1_000_000)));
     }
 
     // The built app (npm run build), for the tablet.
@@ -294,15 +377,28 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+let socketCount = 0;
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64_000 });
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url ?? '/', 'http://x');
   if (url.pathname !== WS_PATH || !hostAllowed(req.headers.host) || !originAllowed(req.headers.origin)) { socket.destroy(); return; }
   wss.handleUpgrade(req, socket, head, (ws) => {
     let device: Device | null = null;
+    const peer = req.socket.remoteAddress ?? '';
+    const route = isLoopbackPeer(req) ? 'adb' : `Wi-Fi ${peer.replace(/^::ffff:/, '')}`;
+    const sid = ++socketCount;
     const authTimer = setTimeout(() => ws.close(4001, 'auth timeout'), 5000);
-    let budget = 400; // messages per second, refilled below
-    const refill = setInterval(() => { budget = 400; }, 1000);
+    let budget = 100; // messages per second, refilled below
+    const refill = setInterval(() => { budget = 100; }, 1000);
+    // Heartbeat: a tablet whose route died (USB pulled, Wi-Fi or wireless debugging dropped) can leave
+    // a socket that never closes; cut it so the tablet's own watchdog reconnects on a route that works.
+    let alive = true;
+    ws.on('pong', () => { alive = true; });
+    const heartbeat = setInterval(() => {
+      if (!alive) { ws.terminate(); return; }
+      alive = false;
+      ws.ping();
+    }, 10_000);
     ws.on('message', (data) => {
       if (--budget < 0) return;
       let m: ClientMessage;
@@ -313,29 +409,29 @@ server.on('upgrade', (req, socket, head) => {
         clearTimeout(authTimer);
         if (!device) { send(ws, { type: 'auth.failed' }); ws.close(4003, 'unknown device'); return; }
         clients.add(ws);
-        send(ws, { type: 'auth.ok', deviceId: device.id });
+        send(ws, { type: 'auth.ok', deviceId: device.id, protocol: PROTOCOL_VERSION });
         send(ws, { type: 'resolve', state: publicResolveState() });
         send(ws, { type: 'session', session: session() });
-        thumbWanted = true;
-        log(`Tablet connected (${clients.size} open)`);
+        log(`Tablet connected over ${route} #${sid} (${clients.size} open)`);
         return;
       }
       if (m.type === 'ping') send(ws, { type: 'pong' });
       else onClientMessage(m);
     });
-    ws.on('close', () => {
-      clearTimeout(authTimer); clearInterval(refill);
-      if (clients.delete(ws)) log(`Tablet disconnected (${clients.size} open)`);
+    ws.on('close', (closeCode, why) => {
+      clearTimeout(authTimer); clearInterval(refill); clearInterval(heartbeat);
+      if (clients.delete(ws)) log(`Tablet disconnected from ${route} #${sid}, code ${closeCode}${why.length ? ' ' + why : ''} (${clients.size} open)`);
     });
   });
 });
 
-server.listen(COMPANION_PORT, '0.0.0.0', () => {
-  log(`Color Page companion on port ${COMPANION_PORT}`);
+server.listen(PORT, '0.0.0.0', () => {
+  log(`Color Page companion on port ${PORT}`);
   if (!fs.existsSync(path.join(DIST, 'index.html'))) log('dist/ is missing: run "npm run build" so the tablet has an app to load');
-  log(`Tablet over USB / wireless debugging: npm run tablet  (adb reverse tcp:${COMPANION_PORT})`);
-  for (const a of lanAddresses()) log(`Tablet over Wi-Fi: http://${a}:${COMPANION_PORT}/`);
+  log(`Tablet over USB / wireless debugging: npm run tablet  (adb reverse tcp:${PORT})`);
+  for (const a of lanAddresses()) log(`Tablet over Wi-Fi: http://${a}:${PORT}/`);
   log(`Resolve: ${RUN_LINK}  (install it once with "npm run resolve:install")`);
+  log('Send a frame: in Resolve\'s Color page, right-click the viewer › Grab Still (or "Get frame" on the tablet)');
   log(`${devices.length} paired tablet(s) on file; writing to node ${settings.node}`);
   newCode();
   setInterval(() => { if (!code || Date.now() > code.expires) newCode(); }, 5000);

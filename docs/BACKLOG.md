@@ -4,19 +4,21 @@ Candidate features. Not implemented unless the README's "What works" table says 
 
 ## Next milestone (recommended)
 
-Done: PC companion with pairing and WebSocket; Resolve link script (status, CDL, node bypass, clip
-thumbnail); per-clip grade memory; Android shell. Removed as simulation-only: HDR, Curves, Qualifiers,
-Windows, Temp/Tint/Contrast/Pivot/Color Boost/Shadows/Highlights, Before/After.
+Done: PC companion with pairing and WebSocket; Resolve link script; full-resolution frames from Grab
+Still or the tablet, graded live on the tablet's GPU with live scopes; push to Resolve; per-clip grades;
+Android shell with USB / wireless debugging / Wi-Fi routes. Removed as having no Resolve route: HDR,
+Curves, Qualifiers, Windows, Temp/Tint/Contrast/Pivot/Color Boost/Shadows/Highlights.
 
 1. **Panel-emulation research spike**: can the PC bridge appear to Resolve as a supported colour panel
    (Tangent Hub / Blackmagic panel)? That is the only route found so far that could bring back Contrast,
    Pivot, Temp/Tint, HDR and curves.
-2. **Check whether Resolve's clip thumbnail includes the grade** (not yet verified); if it does not, say so
-   in the Image view.
+2. **Nodes after Color Page's node**: the tablet previews its grade on top of the exported frame, which
+   is exact when Color Page's node is the last one. With nodes after it, the preview is approximate.
 3. **Start the link automatically**: Resolve's `Scripts/Utility` needs a menu click each session; check
    whether a startup-script location exists on the free edition.
 4. **Calibrate Offset**: the Offset wheel's scale against Resolve's (it reaches Resolve as Lift/Gain).
-5. **Touch feel on the real tablet**: wheel frame rate, drag sensitivity, status bar height.
+5. **Touch feel on the real tablet**: wheel size, pinch zoom, frame download time over Wi-Fi.
+6. **Higher bit depth**: Resolve's PNG export is 8-bit; TIFF/DPX exports could feed a 16-bit texture.
 
 ## Candidate features
 

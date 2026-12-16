@@ -1,6 +1,6 @@
 // The tablet -> CDL mapping, pinned to what Resolve 21 showed for the CDLs it was sent (companion/cdl.ts).
 import { describe, expect, it } from 'vitest';
-import { cdlFromGrade, neutralClipGrade } from '../companion/cdl.ts';
+import { applyCdl, cdlFromGrade, neutralClipGrade } from '../companion/cdl.ts';
 import type { ClipGrade } from '../src/shared/protocol';
 
 type Patch = { wheels?: Partial<ClipGrade['wheels']>; saturation?: number };
@@ -29,5 +29,20 @@ describe('cdlFromGrade', () => {
 
   it('saturation 75 is CDL saturation 1.5', () => {
     expect(cdlFromGrade(grade({ saturation: 75 })).saturation).toBe(1.5);
+  });
+});
+
+describe('applyCdl (what the viewer shader does)', () => {
+  it('identity leaves a pixel alone', () => {
+    const v = applyCdl(cdlFromGrade(grade()), [0.2, 0.5, 0.8]);
+    expect(v[0]).toBeCloseTo(0.2); expect(v[1]).toBeCloseTo(0.5); expect(v[2]).toBeCloseTo(0.8);
+  });
+  it('saturation 0 gives Rec.709 grey', () => {
+    const v = applyCdl(cdlFromGrade(grade({ saturation: 0 })), [1, 0, 0]);
+    expect(v[0]).toBeCloseTo(0.2126); expect(v[1]).toBeCloseTo(0.2126); expect(v[2]).toBeCloseTo(0.2126);
+  });
+  it('gain 2 doubles and clips', () => {
+    const v = applyCdl(cdlFromGrade(grade({ wheels: { gain: { y: 1, r: 2, g: 2, b: 2 } } })), [0.3, 0.6, 0.1]);
+    expect(v[0]).toBeCloseTo(0.6); expect(v[1]).toBe(1); expect(v[2]).toBeCloseTo(0.2);
   });
 });

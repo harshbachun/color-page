@@ -5,19 +5,24 @@
 # that Resolve itself runs; an outside process gets nothing from scriptapp("Resolve").
 #
 # It polls the companion on 127.0.0.1 several times a second: it sends what Resolve reports (page,
-# project, timeline, clip, nodes) and runs the commands it gets back: open the Color page, set a CDL on
-# a node, enable/disable a node, send the current clip's thumbnail. Only Resolve's documented scripting
-# API and Python's standard library are used. It stops when the companion asks (for example after an
-# update, when a newer copy of this script must be started) or when Resolve quits.
+# project, timeline, clip, nodes, and how many stills the gallery's current album holds, so the
+# companion sees a Grab Still) and runs the commands it gets back: open the Color page, export the
+# current frame at full resolution for the tablet, set a CDL on a node of a clip. Only Resolve's
+# documented scripting API and Python's standard library are used. It stops when the companion asks
+# (for example after an update, when a newer copy of this script must be started) or when Resolve quits.
 import json
 import os
 import time
 import urllib.error
 import urllib.request
 
-LINK_VERSION = 2
+LINK_VERSION = 4
 CFG = os.path.join(os.path.expanduser("~"), ".color-page", "link.json")
+FRAMES = os.path.join(os.path.expanduser("~"), ".color-page", "frames")
 FAST, SLOW = 0.1, 1.0  # seconds between polls while linked / while the companion is away
+GONE_AFTER = 5.0  # seconds without an answer from Resolve before this script decides Resolve has quit
+STILLS_EVERY = 0.3  # seconds between gallery checks
+IDENTITY = {"Slope": "1 1 1", "Offset": "0 0 0", "Power": "1 1 1", "Saturation": "1"}
 
 
 def load_cfg():
@@ -41,6 +46,41 @@ def current(r):
     return project, tl, item
 
 
+def video_items(tl):
+    for track in range(1, (tl.GetTrackCount("video") or 0) + 1):
+        for it in tl.GetItemListInTrack("video", track) or []:
+            yield it
+
+
+def clip_info(tl, item):
+    index, count = 0, 0
+    for it in video_items(tl):
+        count += 1
+        if it.GetUniqueId() == item.GetUniqueId():
+            index = count
+    return {"id": "%s/%s" % (tl.GetUniqueId(), item.GetUniqueId()), "name": item.GetName(), "index": index, "count": count}
+
+
+def find_item(r, clip_id):
+    """The timeline item with this id, in the current timeline (any clip, not only the current one)."""
+    _, tl, _ = current(r)
+    if not tl:
+        return None, "No timeline is open in Resolve"
+    tl_id, _, item_id = clip_id.partition("/")
+    if tl.GetUniqueId() != tl_id:
+        return None, "The frame's timeline is not open in Resolve"
+    for it in video_items(tl):
+        if it.GetUniqueId() == item_id:
+            return it, None
+    return None, "The frame's clip is no longer on the timeline"
+
+
+def cdl(node, values):
+    d = dict(values)
+    d["NodeIndex"] = str(node)
+    return d
+
+
 class Reader:
     """Reads Resolve's state; the heavy parts (clip index, nodes) only when the clip changes or every 2 s."""
 
@@ -48,9 +88,25 @@ class Reader:
         self.r = r
         self.key = None
         self.cache = {}
+        self.stills = None  # (album name, still count) at the last gallery check
+        self.stills_at = 0
+        self.grabs = 0  # how many Grab Stills were seen; the companion reacts when it goes up
 
     def invalidate(self):
         self.key = None
+
+    def check_stills(self, project):
+        if time.time() - self.stills_at < STILLS_EVERY:
+            return
+        self.stills_at = time.time()
+        gallery = project.GetGallery()
+        album = gallery.GetCurrentStillAlbum() if gallery else None
+        if not album:
+            return
+        now = (gallery.GetAlbumName(album), len(album.GetStills() or []))
+        if self.stills and now[0] == self.stills[0] and now[1] > self.stills[1]:
+            self.grabs += 1
+        self.stills = now
 
     def state(self):
         r = self.r
@@ -59,6 +115,8 @@ class Reader:
         if not project:
             return s
         s["project"] = project.GetName()
+        self.check_stills(project)
+        s["grabs"] = self.grabs
         if not tl:
             return s
         s["timeline"] = tl.GetName()
@@ -67,61 +125,76 @@ class Reader:
         key = (tl.GetUniqueId(), item.GetUniqueId())
         if key != self.key or time.time() - self.cache.get("at", 0) > 2:
             self.key = key
-            index, count = 0, 0
-            for track in range(1, (tl.GetTrackCount("video") or 0) + 1):
-                items = tl.GetItemListInTrack("video", track) or []
-                for i, it in enumerate(items):
-                    if it.GetUniqueId() == item.GetUniqueId():
-                        index = count + i + 1
-                count += len(items)
             nodes = []
             graph = item.GetNodeGraph()
             if graph:
                 for n in range(1, (graph.GetNumNodes() or 0) + 1):
                     nodes.append({"label": graph.GetNodeLabel(n) or "", "tools": list(graph.GetToolsInNode(n) or [])})
-            self.cache = {"at": time.time(), "clip": {"id": "%s/%s" % key, "name": item.GetName(), "index": index, "count": count}, "nodes": nodes}
+            self.cache = {"at": time.time(), "clip": clip_info(tl, item), "nodes": nodes}
         s["clip"] = dict(self.cache["clip"], timecode=tl.GetCurrentTimecode())
         s["nodes"] = self.cache["nodes"]
         return s
 
 
-def graph_for(r, clip_id):
-    """The node graph of the current clip, only if it is still the clip the command was meant for."""
-    _, tl, item = current(r)
-    if not item or "%s/%s" % (tl.GetUniqueId(), item.GetUniqueId()) != clip_id:
-        return None, None
-    return item, item.GetNodeGraph()
+def capture(r, cmd):
+    """Exports the current frame at full resolution (graded, as Resolve renders it) for the tablet.
+    When Color Page already wrote a CDL to this clip, that node is set to neutral for the export and
+    restored right after, so the tablet does not get Color Page's own grade twice."""
+    project, tl, item = current(r)
+    if r.GetCurrentPage() != "color":
+        return {"ok": False, "error": "Open the Color page in Resolve to send a frame"}
+    if not item:
+        return {"ok": False, "error": "No clip is selected in Resolve"}
+    info = clip_info(tl, item)
+    info["timecode"] = tl.GetCurrentTimecode()
+    os.makedirs(FRAMES, exist_ok=True)
+    path = os.path.join(FRAMES, "%s.png" % cmd["id"])
+    neutral = cmd.get("neutral")  # {"clip", "node", "restore": CDL} or None
+    neutralised = False
+    if neutral and neutral.get("clip") == info["id"]:
+        graph = item.GetNodeGraph()
+        if graph and int(neutral["node"]) <= (graph.GetNumNodes() or 0):
+            neutralised = bool(item.SetCDL(cdl(neutral["node"], IDENTITY)))
+            time.sleep(0.2)  # let Resolve re-render before the export
+    try:
+        ok = project.ExportCurrentFrameAsStill(path)
+    finally:
+        if neutralised:
+            item.SetCDL(cdl(neutral["node"], neutral["restore"]))
+    if not ok or not os.path.exists(path):
+        return {"ok": False, "error": "Resolve could not export the frame"}
+    return {"ok": True, "path": path, "clip": info, "neutralised": neutralised}
 
 
 def apply(r, cmd, reader):
     op = cmd.get("op")
     if op == "openPage":
         return {"ok": bool(r.OpenPage(cmd.get("page", "color")))}
+    if op == "capture":
+        return capture(r, cmd)
     if op == "cdl":
-        item, _ = graph_for(r, cmd["clip"])
+        item, why = find_item(r, cmd["clip"])
         if not item:
-            return {"ok": False, "error": "the clip changed before the CDL was written"}
+            return {"ok": False, "error": why}
+        graph = item.GetNodeGraph()
+        count = (graph.GetNumNodes() or 0) if graph else 0
+        if int(cmd["node"]) > count:
+            return {"ok": False, "error": "%s has %d node%s; Color Page writes to node %s" % (item.GetName(), count, "" if count == 1 else "s", cmd["node"])}
         fmt = lambda v: " ".join("%.5f" % x for x in v)  # noqa: E731
-        ok = item.SetCDL({
-            "NodeIndex": str(cmd["node"]),
+        ok = item.SetCDL(cdl(cmd["node"], {
             "Slope": fmt(cmd["slope"]), "Offset": fmt(cmd["offset"]), "Power": fmt(cmd["power"]),
             "Saturation": "%.5f" % cmd["saturation"],
-        })
+        }))
         reader.invalidate()  # the node's tools may have changed
         return {"ok": bool(ok), "error": None if ok else "Resolve refused the CDL for node %s" % cmd["node"]}
-    if op == "nodeEnabled":
-        _, graph = graph_for(r, cmd["clip"])
-        if not graph:
-            return {"ok": False, "error": "the clip changed"}
-        ok = graph.SetNodeEnabled(int(cmd["node"]), bool(cmd["enabled"]))
-        return {"ok": bool(ok), "error": None if ok else "Resolve refused to switch node %s" % cmd["node"]}
-    if op == "thumb":
-        _, tl, _ = current(r)
-        t = tl.GetCurrentClipThumbnailImage() if tl else None  # Color page only
-        if not t or not t.get("data"):
-            return {"ok": False, "error": "no thumbnail (Resolve gives one on the Color page only)"}
-        return {"ok": True, "thumb": {"width": t["width"], "height": t["height"], "format": t.get("format"), "data": t["data"]}}
     return {"ok": False, "error": "unknown op %r" % op}
+
+
+def resolve_alive(r):
+    try:
+        return bool(r.GetVersionString())
+    except Exception:
+        return False
 
 
 def main():
@@ -129,12 +202,22 @@ def main():
     url, key = load_cfg()
     reader = Reader(r)
     results = []
+    gone_since = None
     print("[Color Page Link] v%d started; polling %s" % (LINK_VERSION, url))
     while True:
         try:
             body = {"version": LINK_VERSION, "state": reader.state()}
         except Exception as e:  # Resolve is closing, or a project is loading
             body = {"version": LINK_VERSION, "state": {"product": "DaVinci Resolve", "hint": str(e)}}
+        # The Resolve that started this script has quit: stop, or this copy would keep linking a dead
+        # Resolve to the companion (fuscript outlives Resolve) and hide the copy the new Resolve runs.
+        if resolve_alive(r):
+            gone_since = None
+        else:
+            gone_since = gone_since or time.time()
+            if time.time() - gone_since > GONE_AFTER:
+                print("[Color Page Link] Resolve has quit; stopping")
+                return
         body["results"] = results
         results = []
         req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
@@ -149,7 +232,11 @@ def main():
             time.sleep(SLOW)
             continue
         except Exception:
-            time.sleep(SLOW)  # companion not running yet
+            time.sleep(SLOW)  # companion not running yet, or restarted on another port
+            try:
+                url, key = load_cfg()
+            except Exception:
+                pass
             continue
         if reply.get("stop"):
             print("[Color Page Link] stopped: %s" % reply.get("reason", "asked by the companion"))

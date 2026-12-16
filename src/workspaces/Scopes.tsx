@@ -1,53 +1,47 @@
-// Image & Scopes: Resolve's thumbnail of the current clip, and waveform, RGB parade, vectorscope and
-// histogram computed from it. Resolve's API gives this small thumbnail (Color page only), not the
-// viewer, so these scopes are of the thumbnail: right for balance and levels, not for fine detail.
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { Bridge } from '../bridge/bridge';
-import { FrameCanvas, frameHint } from '../components/Chrome';
-import { useStore } from '../state/store';
+// Live scopes of the graded frame: waveform, RGB parade, vectorscope and histogram, drawn from a
+// 480-pixel-wide copy of the frame that the GPU grades with the tablet's grade (src/render/renderer.ts),
+// so they move with the wheels. They show the tablet's preview, not Resolve's own scopes.
+import { useEffect, useRef } from 'react';
+import { renderer } from '../render/renderer';
+import { setScope, useStore, type ScopeId } from '../state/store';
 
-type ScopeId = 'image' | 'waveform' | 'parade' | 'vector' | 'histogram';
 const SCOPES: { id: ScopeId; label: string }[] = [
-  { id: 'image', label: 'Image' },
   { id: 'parade', label: 'Parade' },
   { id: 'waveform', label: 'Waveform' },
-  { id: 'vector', label: 'Vectorscope' },
+  { id: 'vector', label: 'Vector' },
   { id: 'histogram', label: 'Histogram' },
 ];
 
-export function Scopes({ bridge }: { bridge: Bridge }) {
-  const [a, setA] = useState<ScopeId>('image');
-  const [b, setB] = useState<ScopeId>('parade');
-  const st = useSyncExternalStore(bridge.subscribe, bridge.status);
-  const frame = useStore((s) => s.frame);
-  return (
-    <div className="scopes">
-      <ScopePane id={a} onPick={setA} />
-      <ScopePane id={b} onPick={setB} />
-      <p className="ws-note float scopes-note">
-        {frame ? <>Resolve's thumbnail of <b>{st.resolve.clip?.name ?? 'the clip'}</b>, {frame.w}×{frame.h}, refreshed after each change and every few seconds.</> : frameHint(st)}
-      </p>
-    </div>
-  );
-}
-
-function ScopePane({ id, onPick }: { id: ScopeId; onPick: (s: ScopeId) => void }) {
-  const frame = useStore((s) => s.frame);
+export function ScopePane({ slot }: { slot: 0 | 1 }) {
+  const id = useStore((s) => s.scopes[slot]);
+  const has = useStore((s) => !!s.frame);
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const c = ref.current;
-    if (c && frame && id !== 'image') draw(c, id, frame.pixels, frame.w, frame.h);
-  }, [id, frame]);
+    if (!c) return;
+    let last: { px: Uint8ClampedArray; w: number; h: number } | null = null;
+    const paint = () => {
+      if (!last) return;
+      const w = Math.max(1, Math.round(c.clientWidth)), h = Math.max(1, Math.round(c.clientHeight));
+      if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+      draw(c, id, last.px, last.w, last.h);
+    };
+    const off = renderer.onSample((px, w, h) => { last = { px, w, h }; paint(); });
+    const ro = new ResizeObserver(paint);
+    ro.observe(c);
+    return () => { off(); ro.disconnect(); };
+  }, [id]);
   return (
     <div className="scope-pane float">
       <div className="seg small">
         {SCOPES.map((s) => (
-          <button key={s.id} className={`seg-btn ${s.id === id ? 'on' : ''}`} onClick={() => onPick(s.id)}>{s.label}</button>
+          <button key={s.id} className={`seg-btn ${s.id === id ? 'on' : ''}`} onClick={() => setScope(slot, s.id)}>{s.label}</button>
         ))}
       </div>
-      {!frame ? <div className="scope-empty">No clip image yet</div>
-        : id === 'image' ? <div className="scope-image"><FrameCanvas /></div>
-        : <canvas ref={ref} width={560} height={440} className="scope-canvas" />}
+      <div className="scope-body">
+        <canvas ref={ref} className="scope-canvas" />
+        {!has && <div className="scope-empty">No frame yet</div>}
+      </div>
     </div>
   );
 }

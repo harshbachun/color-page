@@ -1,7 +1,7 @@
 {
   "name": "color-page",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Touch colour-grading companion for DaVinci Resolve's Color page (tablet web app + PC preview).",
   "type": "module",
   "scripts": {

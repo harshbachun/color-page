@@ -6,23 +6,27 @@
 ANDROID TABLET (Galaxy Tab A9+, landscape)
   android/: thin Java WebView shell (no Gradle), full screen, opens http://127.0.0.1:47620/
   Color Page web app (React, src/)
-    pairing screen (OneTimeCode)  ->  UI  ->  store (clip grade + undo)  ->  companion bridge (src/bridge/companion.ts)
+    pairing screen (OneTimeCode)  ->  UI  ->  store (grade + undo, per clip)  ->  companion bridge (src/bridge/companion.ts)
+    viewer: WebGL2 renderer (src/render/renderer.ts) applies the CDL to the full-resolution frame; a 480 px
+    graded copy is read back for the scopes
         | adb reverse tcp:47620 (USB / wireless debugging) or the PC's Wi-Fi address
-        | HTTP: /api/health, /api/pair    WebSocket /ws: auth first, then JSON (src/shared/protocol.ts)
+        | HTTP: /api/health, /api/pair, /api/frame/<id> (Bearer)    WebSocket /ws: auth first, then JSON
 WINDOWS PC
   companion/server.ts (Node 24, runs the .ts directly)
     serves dist/, pairing (6-digit code, 2 min, 5 tries) -> token (sha256 stored in ~/.color-page)
     Host/Origin checks, WebSocket auth, rate limit
     /api/link (loopback + key)  <-- polled by the link script inside Resolve
-    companion/cdl.ts: grade -> ASC CDL (measured mapping)
-    ~/.color-page/grades.json: what Color Page wrote to each clip (Resolve cannot read it back)
+    src/shared/cdl.ts: grade -> ASC CDL (measured mapping), shared with the tablet's shader
+    ~/.color-page/frames: frames exported for the tablet (PNG repacked smaller; the last 3 kept)
+    ~/.color-page/grades.json: what Color Page pushed to each clip (Resolve cannot read it back)
 DAVINCI RESOLVE 21 (free)
-  resolve/Color Page Link.py, started from Workspace > Scripts: reports state and node tools, runs
-  OpenPage / SetCDL / SetNodeEnabled, sends GetCurrentClipThumbnailImage
+  resolve/Color Page Link.py, started from Workspace > Scripts: reports state, node tools and Grab Stills;
+  runs ExportCurrentFrameAsStill (capture) and SetCDL (push) and OpenPage
 ```
 
-The tablet UI never knows which adapter is in use. It sends **control changes** with a gesture phase
-(`begin` / `update` / `end`) and receives **Resolve state** and **capabilities**.
+Grading is local to the tablet: the controls only change the store, the viewer and scopes follow. The
+tablet sends Resolve one thing, a **push** (frame id + grade), and receives **Resolve state** and the
+**session** (the frame to download, what was pushed to its clip, the target node).
 
 ## What was reused from CodeDeck, and what changed
 
@@ -47,15 +51,17 @@ Inspected: `C:\Users\harsh\Documents\Obsidian\VS Code Tablet Companion` (CodeDec
 |---|---|
 | `shared/grade.ts` | Grade model with Resolve's ranges/defaults, wheel ↔ puck maths (Rec.709 vectorscope layout, luma-preserving balance) |
 | `shared/protocol.ts` | Wire protocol (tablet ↔ PC), and which controls reach Resolve (`ROUTED_*`) |
-| `bridge/bridge.ts`, `bridge/companion.ts` | `Bridge` interface; WebSocket client with pairing, reconnect back-off, coalesced controls, thumbnail decoding |
-| `state/store.ts` | External store via `useSyncExternalStore`: the current clip's grade, undo/redo per clip (one step per gesture, safe with several fingers), clip image, bypass, settings, haptics |
+| `bridge/bridge.ts`, `bridge/companion.ts` | `Bridge` interface; WebSocket client with pairing, reconnect back-off and route fallback; frame download with progress |
+| `state/store.ts`, `state/frames.ts` | External store via `useSyncExternalStore`: the grade, undo/redo per clip (one step per gesture, safe with several fingers), the frame, push state, settings, haptics; frames.ts downloads a new frame and hands it to the renderer |
+| `render/renderer.ts` | WebGL2: the CDL on the full-resolution frame, plus a small graded copy for the scopes |
+| `components/Viewer.tsx` | The frame: fit, pinch / double-tap zoom, pan, Before, Get frame |
 | `components/gesture.ts` | Pointer Events: relative drag, double-tap, long-press; per-control pointer capture, so two wheels can be dragged at once |
 | `components/ColorWheel.tsx` | Wheel: relative puck drag, master jog strip, master arc, YRGB readouts, double-tap / reset / long-press entry |
 | `components/ParamControl.tsx` | Scrub tile (Saturation) |
 | `components/NumericPad.tsx` | Keypad sheet for exact values |
 | `components/Chrome.tsx` | Top bar, workspace switcher, toolbar, clip image, target-node picker, settings, toast |
 | `components/OneTimeCode.tsx` | CodeDeck's pairing code field (Bencho, MIT) |
-| `workspaces/*` | Primaries (wheels, Saturation, target node), Image & Scopes (from Resolve's clip thumbnail) |
+| `workspaces/Grade.tsx`, `Scopes.tsx` | The grading screen: viewer and two live scopes; wheels, Saturation, target node, Push |
 | `preview/frame.ts` | PC-only tablet frame (served at `/preview/`, never built into `dist/`) |
 
 ## Decisions

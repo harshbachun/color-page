@@ -12,7 +12,7 @@ $env:JAVA_HOME = $Jbr   # process-local; d8.bat and apksigner.bat need it
 
 $Root  = $PSScriptRoot
 $Out   = Join-Path $Root 'build'
-$Name  = 'color-page-1.0.0'
+$Name  = 'color-page-1.1.0'
 $Final = Join-Path $Out "$Name.apk"
 
 function Run([string]$exe, [string[]]$arguments) {
@@ -40,7 +40,7 @@ Run "$Bt\aapt2.exe" @('compile','--dir',(Join-Path $Root 'res'),'-o',$ResZip)
 Write-Host '2/7 aapt2 link'
 $Base = Join-Path $Out 'base.apk'
 Run "$Bt\aapt2.exe" @('link','-o',$Base,'--manifest',(Join-Path $Root 'AndroidManifest.xml'),'-I',$AndroidJar,
-    '--min-sdk-version','30','--target-sdk-version','35','--version-code','3','--version-name','1.0.0',
+    '--min-sdk-version','30','--target-sdk-version','35','--version-code','4','--version-name','1.1.0',
     '--java',$Gen,$ResZip)
 
 Write-Host '3/7 javac'

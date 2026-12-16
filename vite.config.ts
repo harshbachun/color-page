@@ -38,8 +38,8 @@ export default defineConfig({
     port: 5180, strictPort: true, host: true, open: '/preview/',
     // The PC preview talks to the real companion (npm run companion) through these.
     proxy: {
-      '/api': { target: 'http://127.0.0.1:47620' },
-      '/ws': { target: 'ws://127.0.0.1:47620', ws: true },
+      '/api': { target: `http://127.0.0.1:${process.env.CP_PORT || 47620}` },
+      '/ws': { target: `ws://127.0.0.1:${process.env.CP_PORT || 47620}`, ws: true },
     },
   },
   build: {

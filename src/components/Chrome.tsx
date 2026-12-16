@@ -1,14 +1,8 @@
-// The floating chrome around the workspaces: top bar, workspace switcher, utility toolbar, the clip
-// image from Resolve, the target-node picker, settings sheet and toast.
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import {
-  Aperture, Circle, Film, Focus, Gauge, Layers, Minus, MonitorOff, Plus, Redo2, RotateCcw, Settings, Undo2, Wifi, X,
-} from 'lucide-react';
+// The floating chrome around the grading screen: top bar, the target-node picker, settings sheet, toast.
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Film, Layers, Minus, Plus, Redo2, Settings, Undo2, Wifi, X } from 'lucide-react';
 import type { Bridge, BridgeStatus } from '../bridge/bridge';
-import {
-  redo, resetAll, setWorkspace, toggleBypass, togglePrecision, undo, updateSettings, useStore,
-  type WorkspaceId,
-} from '../state/store';
+import { redo, revertToPushed, undo, updateSettings, useStore } from '../state/store';
 
 // ---- Top bar ----------------------------------------------------------------------------------------
 
@@ -37,9 +31,9 @@ export function TopBar({ bridge, onSettings }: { bridge: Bridge; onSettings: () 
       <div className="context">
         {r.connected && <>
           <span className="ctx-item"><Layers size={15} /><span className="ctx-k">Project</span>{r.project ?? '—'}</span>
-          <span className="ctx-item"><Film size={15} /><span className="ctx-k">Clip</span>
+          <span className="ctx-item"><Film size={15} /><span className="ctx-k">In Resolve</span>
             {r.clip ? <>{r.clip.index}/{r.clip.count} · {r.clip.name}</> : '—'}</span>
-          {target && <span className={`ctx-item node ${st.session.bypass ? 'off' : ''}`}>Node {target.index}{target.label ? ` · ${target.label}` : ''}</span>}
+          {target && <span className="ctx-item node">Node {target.index}{target.label ? ` · ${target.label}` : ''}</span>}
         </>}
       </div>
 
@@ -79,84 +73,6 @@ export function NodeTarget({ bridge, compact = false }: { bridge: Bridge; compac
   );
 }
 
-// ---- Workspace switcher -----------------------------------------------------------------------------
-
-export const WORKSPACES: { id: WorkspaceId; label: string; icon: typeof Circle }[] = [
-  { id: 'primaries', label: 'Primaries', icon: Aperture },
-  { id: 'scopes', label: 'Image & Scopes', icon: Gauge },
-];
-
-export function WorkspaceNav() {
-  const ws = useStore((s) => s.workspace);
-  const idx = WORKSPACES.findIndex((w) => w.id === ws);
-  return (
-    <nav className="ws-nav float" role="tablist" style={{ ['--i' as string]: idx, ['--n' as string]: WORKSPACES.length }}>
-      <div className="ws-highlight" aria-hidden />
-      {WORKSPACES.map(({ id, label, icon: Icon }) => (
-        <button key={id} role="tab" aria-selected={ws === id} className={`ws-tab ${ws === id ? 'on' : ''}`} onClick={() => setWorkspace(id)}>
-          <Icon size={18} /> {label}
-        </button>
-      ))}
-    </nav>
-  );
-}
-
-// ---- Clip image from Resolve -----------------------------------------------------------------------
-
-/** Draws the current clip's thumbnail from Resolve into a canvas; null when there is none. */
-export function FrameCanvas({ className }: { className?: string }) {
-  const frame = useStore((s) => s.frame);
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const c = ref.current;
-    if (!c || !frame) return;
-    c.width = frame.w; c.height = frame.h;
-    c.getContext('2d')!.putImageData(new ImageData(frame.pixels, frame.w, frame.h), 0, 0);
-  }, [frame]);
-  return frame ? <canvas ref={ref} className={className} /> : null;
-}
-
-/** Why there is no clip image yet, in words. */
-export function frameHint(st: BridgeStatus): string {
-  if (!st.resolve.connected) return 'Resolve is not linked';
-  if (st.resolve.page !== 'color') return 'Open the Color page in Resolve';
-  if (!st.resolve.clip) return 'No clip selected';
-  return 'Loading the clip image…';
-}
-
-export function PreviewThumb({ bridge }: { bridge: Bridge }) {
-  const st = useSyncExternalStore(bridge.subscribe, bridge.status);
-  const has = useStore((s) => !!s.frame);
-  return (
-    <button className="preview-thumb float" onClick={() => setWorkspace('scopes')} title="Resolve's thumbnail of the current clip">
-      <FrameCanvas />
-      {!has && <span className="thumb-empty">{frameHint(st)}</span>}
-      {st.session.bypass && <span className="thumb-tag">Node off</span>}
-    </button>
-  );
-}
-
-// ---- Floating utility toolbar -----------------------------------------------------------------------
-
-export function Toolbar() {
-  // one selector per value: useSyncExternalStore needs stable snapshots, not a fresh object
-  const s = {
-    precision: useStore((st) => st.precision), bypass: useStore((st) => st.bypass), clip: useStore((st) => !!st.clipId),
-    u: useStore((st) => st.past.length), r: useStore((st) => st.future.length),
-  };
-  return (
-    <div className="toolbar float" role="toolbar" aria-label="Grade tools">
-      <button className="tool" onClick={resetAll} disabled={!s.clip}><RotateCcw size={20} /><span>Reset</span></button>
-      <span className="tool-sep" />
-      <button className="tool" onClick={undo} disabled={!s.u}><Undo2 size={20} /><span>Undo</span></button>
-      <button className="tool" onClick={redo} disabled={!s.r}><Redo2 size={20} /><span>Redo</span></button>
-      <span className="tool-sep" />
-      <button className={`tool toggle ${s.bypass ? 'on warn' : ''}`} onClick={toggleBypass} disabled={!s.clip} aria-pressed={s.bypass}><MonitorOff size={20} /><span>Bypass</span></button>
-      <button className={`tool toggle ${s.precision ? 'on' : ''}`} onClick={togglePrecision} aria-pressed={s.precision}><Focus size={20} /><span>Precision</span></button>
-    </div>
-  );
-}
-
 // ---- Settings sheet ---------------------------------------------------------------------------------
 
 export function SettingsSheet({ bridge, onClose }: { bridge: Bridge; onClose: () => void }) {
@@ -184,10 +100,14 @@ export function SettingsSheet({ bridge, onClose }: { bridge: Bridge; onClose: ()
         <section className="group">
           <h3>Grading in Resolve</h3>
           <NodeTarget bridge={bridge} />
-          <p className="note">Color Page writes Lift, Gamma, Gain, Offset and Saturation to this node of each clip, as an ASC
-            CDL (the only grade Resolve's scripting API can write). Resolve shows it as that node's Lift, Gamma, Gain and
-            Saturation; Offset arrives folded into Lift and Gain. It replaces those values on the node, so pick a node
-            you keep for Color Page. Resolve cannot report its grade back, so the tablet shows what it wrote to each clip.</p>
+          <p className="note">Send a frame: on Resolve's Color page, right-click the viewer › Grab Still (or Get frame here).
+            Grade it here; Push to Resolve writes Lift, Gamma, Gain, Offset and Saturation to this node of the frame's clip,
+            as an ASC CDL (the only grade Resolve's scripting API can write). Resolve shows them as that node's Lift, Gamma,
+            Gain and Saturation; Offset arrives folded into Lift and Gain. A push replaces those values on the node, so keep
+            a node for Color Page, ideally the last one: the tablet's preview applies the grade on top of the frame.</p>
+          <div className="row-actions">
+            <button className="pill" onClick={() => { revertToPushed(); close(); }}>Back to the grade in Resolve</button>
+          </div>
         </section>
         <section className="group">
           <h3>Controls</h3>
@@ -230,8 +150,8 @@ export function Toast() {
   useEffect(() => {
     if (!t) return;
     setShown(t);
-    const id = window.setTimeout(() => setShown(null), 1300);
+    const id = window.setTimeout(() => setShown(null), t.error ? 4000 : 1300);
     return () => window.clearTimeout(id);
   }, [t]);
-  return <div className={`toast ${shown ? 'show' : ''}`} aria-live="polite">{shown?.text ?? t?.text}</div>;
+  return <div className={`toast ${shown ? 'show' : ''} ${shown?.error ? 'error' : ''}`} aria-live="polite">{shown?.text ?? t?.text}</div>;
 }

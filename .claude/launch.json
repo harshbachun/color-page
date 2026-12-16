@@ -1,6 +1,7 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "color-page", "runtimeExecutable": "npx", "runtimeArgs": ["vite"], "port": 5180 }
+    { "name": "color-page", "runtimeExecutable": "npx", "runtimeArgs": ["vite"], "port": 5180 },
+    { "name": "color-page-test", "runtimeExecutable": "cmd", "runtimeArgs": ["/c", "set CP_PORT=47621&& set BROWSER=none&& npx vite --port 5181 --strictPort --bypass-lock"], "port": 5181 }
   ]
 }

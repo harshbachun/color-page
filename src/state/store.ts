@@ -1,12 +1,15 @@
-// App state: the current clip's grade, undo/redo history and UI toggles. A tiny external store used
-// through useSyncExternalStore, no state library. One gesture (a whole drag) is one undo step.
-// History is per clip: switching clips in Resolve loads that clip's grade and starts a new history.
+// App state: the frame being graded, its grade with undo/redo, and UI toggles. A tiny external store
+// used through useSyncExternalStore, no state library. One gesture (a whole drag) is one undo step.
+//
+// Grading is local: the controls change the grade here and the viewer shows it on the frame; nothing
+// reaches Resolve until push(). Each clip keeps its own grade and history on the tablet, so going back
+// to a clip's frame picks up where you were, pushed or not.
 import { useSyncExternalStore } from 'react';
 import { defaultGrade, type Grade } from '../shared/grade';
-import { ROUTED_PARAMS, ROUTED_WHEELS, type ControlChange, type Session } from '../shared/protocol';
-import type { Bridge, Frame } from '../bridge/bridge';
+import type { ClipGrade, ControlChange, FrameInfo, Session } from '../shared/protocol';
+import type { Bridge, PushResult } from '../bridge/bridge';
 
-export type WorkspaceId = 'primaries' | 'scopes';
+export type ScopeId = 'parade' | 'waveform' | 'vector' | 'histogram';
 
 export interface Settings {
   haptics: boolean;
@@ -20,17 +23,22 @@ export interface State {
   grade: Grade;
   past: Grade[];
   future: Grade[];
-  workspace: WorkspaceId;
   precision: boolean;
-  /** Bypass: Color Page's node is switched off in Resolve (the grade is kept). */
-  bypass: boolean;
-  /** Resolve's thumbnail of the current clip (Color page only). */
-  frame: Frame | null;
-  /** The clip the grade belongs to (Resolve timeline/item ids). */
-  clipId: string | null;
+  /** Show the frame without the tablet's grade. */
+  before: boolean;
+  /** The frame in the viewer. */
+  frame: FrameInfo | null;
+  /** A frame being downloaded, with progress 0..1. */
+  loading: { info: FrameInfo; progress: number } | null;
+  /** What Color Page last pushed to the frame's clip (null: nothing yet). */
+  pushed: ClipGrade | null;
+  pushing: boolean;
+  /** Resolve is exporting a frame. */
+  capturing: boolean;
+  scopes: [ScopeId, ScopeId];
   settings: Settings;
   /** Short-lived label for the toast ("Lift reset", "Undo"...). */
-  toast: { id: number; text: string } | null;
+  toast: { id: number; text: string; error?: boolean } | null;
 }
 
 const HISTORY_LIMIT = 200;
@@ -39,11 +47,14 @@ let state: State = {
   grade: defaultGrade(),
   past: [],
   future: [],
-  workspace: 'primaries',
   precision: false,
-  bypass: false,
+  before: false,
   frame: null,
-  clipId: null,
+  loading: null,
+  pushed: null,
+  pushing: false,
+  capturing: false,
+  scopes: ['parade', 'vector'],
   settings: { haptics: true, sensitivity: 1, precisionFactor: 0.2 },
   toast: null,
 };
@@ -53,6 +64,8 @@ let bridge: Bridge | null = null;
 let gestureStart: Grade | null = null;
 let openGestures = 0; // several fingers can drag several controls at once
 let toastId = 0;
+/** Per clip: the grade and history the tablet had when it moved to another clip's frame. */
+const memory = new Map<string, Pick<State, 'grade' | 'past' | 'future'>>();
 
 function emit() { for (const l of listeners) l(); }
 function set(patch: Partial<State>) { state = { ...state, ...patch }; emit(); }
@@ -70,6 +83,25 @@ export function useStore<T>(select: (s: State) => T): T {
 const pushHistory = (prev: Grade) => [...state.past, prev].slice(-HISTORY_LIMIT);
 
 export function toast(text: string) { set({ toast: { id: ++toastId, text } }); }
+export function errorToast(text: string) { set({ toast: { id: ++toastId, text, error: true } }); }
+
+// ---- Grade <-> what reaches Resolve -----------------------------------------------------------------
+
+export function clipGradeOf(g: Grade): ClipGrade {
+  const { lift, gamma, gain, offset } = g.wheels;
+  return { wheels: { lift, gamma, gain, offset }, saturation: g.params.saturation };
+}
+
+export function gradeFromClip(c: ClipGrade | null): Grade {
+  const g = defaultGrade();
+  if (!c) return g;
+  return { ...g, wheels: { ...g.wheels, ...c.wheels }, params: { ...g.params, saturation: c.saturation } };
+}
+
+const sameGrade = (a: ClipGrade, b: ClipGrade) => JSON.stringify(a) === JSON.stringify(b);
+
+/** The tablet's grade differs from what is in Resolve (what was pushed, or nothing). */
+export const isDirty = (s: State) => !!s.frame && !sameGrade(clipGradeOf(s.grade), clipGradeOf(gradeFromClip(s.pushed)));
 
 // ---- Gestures --------------------------------------------------------------------------------------
 
@@ -79,15 +111,10 @@ export function beginGesture() {
 }
 
 /** A live change during a drag (or a one-off change when no gesture is open). */
-export function updateGrade(change: ControlChange, recipe: (g: Grade) => Grade) {
+export function updateGrade(_change: ControlChange, recipe: (g: Grade) => Grade) {
   const next = recipe(state.grade);
-  if (gestureStart) {
-    set({ grade: next });
-    bridge?.send(change, 'update');
-  } else {
-    set({ grade: next, past: pushHistory(state.grade), future: [] });
-    bridge?.send(change, 'end');
-  }
+  if (gestureStart) set({ grade: next });
+  else set({ grade: next, past: pushHistory(state.grade), future: [] });
 }
 
 export function endGesture() {
@@ -99,36 +126,10 @@ export function endGesture() {
 
 // ---- Whole-grade actions ---------------------------------------------------------------------------
 
-/** Sends every wheel and parameter to the bridge (after undo/redo/resets, or when a link starts). */
-export function syncGrade() {
-  if (!bridge) return;
-  const g = state.grade;
-  for (const id of ROUTED_WHEELS) bridge.send({ kind: 'wheel', id, value: g.wheels[id] }, 'end');
-  for (const id of ROUTED_PARAMS) bridge.send({ kind: 'param', id, value: g.params[id] }, 'end');
-}
-
-/** A clip came up in Resolve: show what Color Page wrote there (neutral if nothing yet). */
-export function loadSession(s: Session) {
-  const g = defaultGrade();
-  if (s.grade) {
-    g.wheels = { ...g.wheels, ...s.grade.wheels };
-    g.params = { ...g.params, saturation: s.grade.saturation };
-  }
-  const sameClip = s.clipId === state.clipId;
-  if (sameClip && s.bypass === state.bypass) return; // e.g. the target node changed: keep history
-  set({
-    clipId: s.clipId, bypass: s.bypass,
-    ...(sameClip ? {} : { grade: g, past: [], future: [], frame: state.frame?.clipId === s.clipId ? state.frame : null }),
-  });
-}
-
-export function setFrame(f: Frame) { if (f.clipId === state.clipId) set({ frame: f }); }
-
 export function undo() {
   const prev = state.past.at(-1);
   if (!prev) return;
   set({ grade: prev, past: state.past.slice(0, -1), future: [state.grade, ...state.future] });
-  syncGrade();
   toast('Undo');
 }
 
@@ -136,7 +137,6 @@ export function redo() {
   const next = state.future[0];
   if (!next) return;
   set({ grade: next, past: pushHistory(state.grade), future: state.future.slice(1) });
-  syncGrade();
   toast('Redo');
 }
 
@@ -144,19 +144,60 @@ export function redo() {
 export function commitGrade(recipe: (g: Grade) => Grade, label?: string) {
   const next = recipe(state.grade);
   set({ grade: next, past: pushHistory(state.grade), future: [] });
-  syncGrade();
   if (label) toast(label);
 }
 
 export function resetAll() { commitGrade(() => defaultGrade(), 'Grade reset'); }
 
-export const setWorkspace = (workspace: WorkspaceId) => set({ workspace });
+/** Back to what is in Resolve for this clip (the last push, or neutral). */
+export function revertToPushed() { commitGrade(() => gradeFromClip(state.pushed), 'Back to the grade in Resolve'); }
+
+// ---- Frames and Resolve ----------------------------------------------------------------------------
+
+/** The companion's session: the frame it has for the tablet, what was pushed to that clip. */
+export function applySession(s: Session) {
+  const patch: Partial<State> = { capturing: s.capturing };
+  if (state.frame && s.frame?.clipId === state.frame.clipId) patch.pushed = s.pushed;
+  set(patch);
+}
+
+export function setLoading(info: FrameInfo | null, progress = 0) { set({ loading: info ? { info, progress } : null }); }
+
+/** A new frame is in the viewer. Another clip's frame brings that clip's grade: what the tablet had for
+ *  it before, else what was pushed to it, else neutral. Another frame of the same clip keeps the grade. */
+export function showFrame(info: FrameInfo, pushed: ClipGrade | null) {
+  const prev = state.frame;
+  const sameClip = prev?.clipId === info.clipId;
+  if (prev && !sameClip) memory.set(prev.clipId, { grade: state.grade, past: state.past, future: state.future });
+  const kept = sameClip ? null : memory.get(info.clipId);
+  set({
+    frame: info, loading: null, pushed, before: false,
+    ...(sameClip ? {} : kept ?? { grade: gradeFromClip(pushed), past: [], future: [] }),
+  });
+}
+
+export function push() {
+  const f = state.frame;
+  if (!f || !bridge || state.pushing) return;
+  if (!bridge.push(f.id, clipGradeOf(state.grade))) { errorToast('Not connected to the PC'); return; }
+  set({ pushing: true });
+  window.setTimeout(() => { if (state.pushing) { set({ pushing: false }); errorToast('Resolve did not answer the push'); } }, 10_000);
+}
+
+export function onPushResult(r: PushResult) {
+  set({ pushing: false });
+  if (r.ok) toast(`Pushed to ${r.clipName} · node ${r.node}`);
+  else errorToast(`Not pushed: ${r.error ?? 'Resolve refused it'}`);
+}
+
+// ---- Toggles ---------------------------------------------------------------------------------------
+
 export const togglePrecision = () => { set({ precision: !state.precision }); toast(state.precision ? 'Precision on' : 'Precision off'); };
-export const toggleBypass = () => {
-  const on = !state.bypass;
-  set({ bypass: on });
-  bridge?.setBypass(on);
-  toast(on ? 'Node switched off in Resolve' : 'Node switched on');
+export const toggleBefore = () => set({ before: !state.before });
+export const setScope = (slot: 0 | 1, id: ScopeId) => {
+  const scopes: [ScopeId, ScopeId] = [...state.scopes];
+  scopes[slot] = id;
+  set({ scopes });
 };
 export const updateSettings = (patch: Partial<Settings>) => set({ settings: { ...state.settings, ...patch } });
 

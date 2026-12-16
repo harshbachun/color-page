@@ -73,23 +73,35 @@ close to but not the same as Resolve's luma-only Y. SetCDL **replaces** those va
 nothing can read them back. Latency: the link script polls every 120 ms, so a drag updates Resolve about
 8 times a second.
 
+## Measured: full-resolution frames (Resolve 21.0.0.48, free)
+
+- `Project.ExportCurrentFrameAsStill(path)` writes the frame under the playhead at timeline resolution
+  (1920×1080 PNG, 8-bit RGB, uncompressed, ~60 ms) and **includes the grade**: saturation 0 on a node
+  came out grey. `Timeline.GrabStill()`, `GalleryStillAlbum.GetStills()`, `ExportStills()` and
+  `DeleteStills()` work too; `GetLabel()` returns an empty string.
+- `GetCurrentClipThumbnailImage()` also includes the grade (it changed with a CDL).
+- Scripts cannot add items to Resolve's menus. The viewer's right-click menu has **Grab Still**; the clip
+  thumbnails' right-click menu does not.
+
 ## How this repo reaches Resolve (implemented)
 
 `resolve/Color Page Link.py` (installed with `npm run resolve:install`, started from Workspace > Scripts)
 polls the companion on `127.0.0.1:47620/api/link` with a per-install key from `~/.color-page/link.json`. It
-reports page, product, project, timeline, clip (unique id, name, index/count, timecode) and each node's
-label and `GetToolsInNode` list, and runs the companion's commands:
+reports page, product, project, timeline, clip (unique id, name, index/count, timecode), each node's
+label and `GetToolsInNode` list, and a count of Grab Stills (the gallery's current album growing, checked
+every 0.3 s). It runs the companion's commands:
 
-- `SetCDL` on the target node, whenever Lift, Gamma, Gain, Offset or Saturation change on the tablet,
-  only if the clip is still the one the change was made on;
-- `SetNodeEnabled` for Bypass;
-- `GetCurrentClipThumbnailImage` (Color page only) after each change and every 3 s, for the tablet's
-  image and scopes. Whether that thumbnail includes the clip's grade is not verified yet;
+- **capture**: `ExportCurrentFrameAsStill` into `~/.color-page/frames`, when a Grab Still is seen or the
+  tablet asks. If Color Page pushed a grade to that clip, the node gets an identity CDL for the export
+  and the pushed CDL back right after (verified: the export is identical to one of the ungraded clip);
+- **cdl**: `SetCDL` on the target node of the frame's clip, found by its unique id on the current
+  timeline, when the tablet pushes;
 - `OpenPage("color")`.
 
-Because nothing can be read back, the companion stores what it wrote per clip (`~/.color-page/grades.json`)
-and the tablet loads it when the clip comes up. A grade made in Resolve itself on the same node is not
-seen, and is replaced by the next change from the tablet. Which node is selected in Resolve is not in the API.
+The companion repacks the PNG (lossless, 6.2 MB → 2.4 MB for 1080p) and serves it to the paired tablet,
+which grades it with the same CDL on its GPU. Because nothing can be read back, the companion stores what
+it pushed per clip (`~/.color-page/grades.json`). A grade made in Resolve itself on the same node is not
+seen, and is replaced by the next push. Which node is selected in Resolve is not in the API.
 
 ## Routes to real control, to evaluate next
 
