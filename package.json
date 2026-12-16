@@ -1,0 +1,35 @@
+{
+  "name": "color-page",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Touch colour-grading companion for DaVinci Resolve's Color page (tablet web app + PC preview).",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:app": "vite",
+    "build": "tsc --noEmit -p . && vite build",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run",
+    "icons": "python -I scripts/render-icons.py",
+    "companion": "node companion/server.ts",
+    "resolve:install": "node scripts/install-resolve-link.mjs",
+    "android:build": "powershell -NoProfile -ExecutionPolicy Bypass -File android/build.ps1",
+    "tablet": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/connect-tablet.ps1"
+  },
+  "dependencies": {
+    "lucide-react": "^1.89.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "ws": "^8.23.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}

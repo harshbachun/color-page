@@ -1,0 +1,26 @@
+/* PC-only tablet simulator (preview/index.html). Not part of the tablet app. */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #141416; color: #e8e8ed; font: 13px/1.4 system-ui, 'Segoe UI', sans-serif; }
+body { display: flex; flex-direction: column; }
+.tp-bar { flex: none; display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-bottom: 1px solid #2c2c2e; background: #1c1c1e; flex-wrap: wrap; }
+.tp-size { color: #98989f; font-variant-numeric: tabular-nums; }
+.tp-spacer { flex: 1; }
+.tp-opt { display: inline-flex; align-items: center; gap: 6px; color: #c7c7cc; cursor: pointer; }
+.tp-btn { font: inherit; color: #e8e8ed; background: #2c2c2e; border: 1px solid #3a3a3c; border-radius: 8px; padding: 4px 10px; cursor: pointer; }
+.tp-link { color: #0a84ff; text-decoration: none; }
+.tp-stage { position: relative; flex: 1; min-height: 0; overflow: auto;
+  background: radial-gradient(1200px 700px at 50% 40%, #232326 0%, #121214 70%); }
+/* Galaxy Tab A9+ (11", graphite), landscape: even ~10 mm bezels, front camera centred on the top edge. */
+.tp-device { position: absolute; left: 50%; top: 50%; transform-origin: center; border-radius: 58px;
+  background: #050506; box-shadow: 0 0 0 3px #3b3c3f, 0 0 0 4px #1a1a1c, 0 40px 90px rgb(0 0 0 / .65), inset 0 0 0 2px #19191b; }
+.tp-device.is-actual { position: relative; left: auto; top: auto; margin: 40px auto; }
+.tp-camera { position: absolute; top: 20px; left: 50%; width: 9px; height: 9px; margin-left: -4.5px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #2a3550, #07080b 60%); box-shadow: 0 0 0 2px #0d0d0f; }
+.tp-screen { position: absolute; overflow: hidden; border-radius: 14px; background: #000; display: flex; flex-direction: column; }
+.tp-status { flex: none; height: var(--status-h); display: flex; align-items: center; justify-content: space-between; padding: 0 22px; font-size: 13px; font-weight: 500; color: #fff; background: #000; }
+.tp-icons { display: inline-flex; align-items: center; gap: 6px; }
+.tp-screen iframe { flex: none; display: block; border: 0; background: #000; }
+.touch-cursor .tp-screen iframe { cursor: none; }
+.tp-touch-dot { position: fixed; width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 50%; pointer-events: none; z-index: 10;
+  background: rgb(255 255 255 / .18); border: 2px solid rgb(255 255 255 / .55); transition: transform .08s, opacity .15s; opacity: 0; }
+.tp-touch-dot.down { transform: scale(.8); background: rgb(10 132 255 / .35); border-color: #0a84ff; }

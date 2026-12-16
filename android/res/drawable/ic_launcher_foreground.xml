@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from assets/icon (the Color page glyph): 8 coloured dots around a grey centre, in the 66 dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#8f9190" android:pathData="M48.80,54.00a5.2,5.2 0 1,0 10.4,0a5.2,5.2 0 1,0 -10.4,0Z" />
+    <path android:fillColor="#a35fa8" android:pathData="M52.48,37.40a5.2,5.2 0 1,0 10.4,0a5.2,5.2 0 1,0 -10.4,0Z" />
+    <path android:fillColor="#6669c6" android:pathData="M63.14,44.87a5.2,5.2 0 1,0 10.4,0a5.2,5.2 0 1,0 -10.4,0Z" />
+    <path android:fillColor="#3b7ab6" android:pathData="M65.40,57.68a5.2,5.2 0 1,0 10.4,0a5.2,5.2 0 1,0 -10.4,0Z" />
+    <path android:fillColor="#10b444" android:pathData="M57.93,68.34a5.2,5.2 0 1,0 10.4,0a5.2,5.2 0 1,0 -10.4,0Z" />
+    <path android:fillColor="#c9c92e" android:pathData="M45.12,70.60a5.2,5.2 0 1,0 10.4,0a5.2,5.2 0 1,0 -10.4,0Z" />
+    <path android:fillColor="#e6a845" android:pathData="M34.46,63.13a5.2,5.2 0 1,0 10.4,0a5.2,5.2 0 1,0 -10.4,0Z" />
+    <path android:fillColor="#e85d5a" android:pathData="M32.20,50.32a5.2,5.2 0 1,0 10.4,0a5.2,5.2 0 1,0 -10.4,0Z" />
+    <path android:fillColor="#c84b8b" android:pathData="M39.67,39.66a5.2,5.2 0 1,0 10.4,0a5.2,5.2 0 1,0 -10.4,0Z" />
+</vector>

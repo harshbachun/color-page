@@ -1,0 +1,24 @@
+node_modules/
+dist/
+coverage/
+
+# local-only state and editor/vault config
+.obsidian/
+.claude/settings.local.json
+.claude/worktrees/
+.vscode/
+
+# logs, caches, OS files
+*.log
+npm-debug.log*
+.cache/
+.DS_Store
+Thumbs.db
+*.tmp
+
+# never commit signing keys or local secrets
+*.keystore
+*.jks
+.env
+.env.*
+android/build
