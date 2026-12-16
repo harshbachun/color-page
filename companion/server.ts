@@ -27,8 +27,9 @@ import * as zlib from 'node:zlib';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   COMPANION_PORT, FRAME_PATH, HEALTH_PATH, PAIR_PATH, PROTOCOL_VERSION, WS_PATH,
-  type ClientMessage, type ClipGrade, type FrameInfo, type ResolveState, type ServerMessage, type Session,
+  type ClientMessage, type ClipGrade, type FrameInfo, type LinkRoute, type ResolveState, type ServerMessage, type Session,
 } from '../src/shared/protocol.ts';
+import { adbRoutes, watchAdb } from './adb.ts';
 import { cdlFromGrade, type Cdl } from './cdl.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -71,6 +72,18 @@ function originAllowed(o: string | undefined): boolean {
 }
 const isLoopbackPeer = (req: http.IncomingMessage) =>
   ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
+
+/** How a WebSocket reaches us. `adb reverse` arrives from loopback with the tablet's own page
+ *  (127.0.0.1:47620) as Origin; the PC preview arrives from loopback through Vite, from another port. */
+function routeOf(req: http.IncomingMessage): LinkRoute {
+  if (!isLoopbackPeer(req)) return 'wifi';
+  let port = '';
+  try { port = new URL(req.headers.origin ?? '').port; } catch { /* no origin */ }
+  const adb = adbRoutes();
+  if (port === String(COMPANION_PORT) && (adb.usb || adb.wireless)) return adb.usb ? 'usb' : 'wireless-debugging';
+  return 'pc';
+}
+const ROUTE_NAMES: Record<LinkRoute, string> = { usb: 'USB', 'wireless-debugging': 'wireless debugging', wifi: 'Wi-Fi', pc: 'this PC' };
 
 // ── pairing ───────────────────────────────────────────────────────────────────────────────────────
 let code: { value: string; expires: number; tries: number } | null = null;
@@ -385,7 +398,8 @@ server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => {
     let device: Device | null = null;
     const peer = req.socket.remoteAddress ?? '';
-    const route = isLoopbackPeer(req) ? 'adb' : `Wi-Fi ${peer.replace(/^::ffff:/, '')}`;
+    const linkRoute = routeOf(req);
+    const route = linkRoute === 'wifi' ? `Wi-Fi ${peer.replace(/^::ffff:/, '')}` : ROUTE_NAMES[linkRoute];
     const sid = ++socketCount;
     const authTimer = setTimeout(() => ws.close(4001, 'auth timeout'), 5000);
     let budget = 100; // messages per second, refilled below
@@ -409,7 +423,7 @@ server.on('upgrade', (req, socket, head) => {
         clearTimeout(authTimer);
         if (!device) { send(ws, { type: 'auth.failed' }); ws.close(4003, 'unknown device'); return; }
         clients.add(ws);
-        send(ws, { type: 'auth.ok', deviceId: device.id, protocol: PROTOCOL_VERSION });
+        send(ws, { type: 'auth.ok', deviceId: device.id, protocol: PROTOCOL_VERSION, route: linkRoute });
         send(ws, { type: 'resolve', state: publicResolveState() });
         send(ws, { type: 'session', session: session() });
         log(`Tablet connected over ${route} #${sid} (${clients.size} open)`);
@@ -425,15 +439,18 @@ server.on('upgrade', (req, socket, head) => {
   });
 });
 
-server.listen(PORT, '0.0.0.0', () => {
+// Look at adb once before accepting connections (at most 3 s), so a tablet reconnecting right away
+// over USB is labelled as such.
+const adbChecked = watchAdb(PORT, log);
+void Promise.race([adbChecked, new Promise((r) => setTimeout(r, 3000))]).then(() => server.listen(PORT, '0.0.0.0', () => {
   log(`Color Page companion on port ${PORT}`);
   if (!fs.existsSync(path.join(DIST, 'index.html'))) log('dist/ is missing: run "npm run build" so the tablet has an app to load');
-  log(`Tablet over USB / wireless debugging: npm run tablet  (adb reverse tcp:${PORT})`);
+  log('Tablet over USB / wireless debugging: plug it in; the route is set up by itself (needs adb)');
   for (const a of lanAddresses()) log(`Tablet over Wi-Fi: http://${a}:${PORT}/`);
   log(`Resolve: ${RUN_LINK}  (install it once with "npm run resolve:install")`);
   log('Send a frame: in Resolve\'s Color page, right-click the viewer › Grab Still (or "Get frame" on the tablet)');
   log(`${devices.length} paired tablet(s) on file; writing to node ${settings.node}`);
   newCode();
   setInterval(() => { if (!code || Date.now() > code.expires) newCode(); }, 5000);
-});
+}));
 server.on('error', (e) => { console.error(`Cannot start: ${(e as Error).message}`); process.exit(1); });

@@ -190,15 +190,47 @@ public class MainActivity extends Activity {
             main.post(() -> {
                 if (showingApp) return;
                 if (up != null) {
-                    showingApp = true;
-                    current = up;
-                    web.loadUrl(up);
+                    open(up);
                 } else {
                     main.postDelayed(this::poll, 1500);
                 }
             });
         }).start();
     }
+
+    private void open(String route) {
+        showingApp = true;
+        current = route;
+        web.loadUrl(route);
+        main.removeCallbacks(usbCheck);
+        if (!DEFAULT_ADDRESS.equals(route)) main.postDelayed(usbCheck, USB_CHECK_MS);
+    }
+
+    static final int USB_CHECK_MS = 4000;
+
+    /** On Wi-Fi, move to USB (adb) once it answers: faster frames, and it keeps working if Wi-Fi drops.
+     *  The app is reloaded on the new route only when it says no work would be lost. */
+    private final Runnable usbCheck = new Runnable() {
+        @Override
+        public void run() {
+            if (!showingApp || isFinishing() || DEFAULT_ADDRESS.equals(current)) return;
+            new Thread(() -> {
+                final String body = health(DEFAULT_ADDRESS);
+                main.post(() -> {
+                    if (!showingApp || DEFAULT_ADDRESS.equals(current)) return;
+                    if (body == null) { main.postDelayed(usbCheck, USB_CHECK_MS); return; }
+                    web.evaluateJavascript("typeof colorPageCanMove==='function'&&colorPageCanMove()", (v) -> {
+                        if (showingApp && !DEFAULT_ADDRESS.equals(current) && "true".equals(v)) {
+                            learn(body);
+                            open(DEFAULT_ADDRESS);
+                        } else {
+                            main.postDelayed(usbCheck, USB_CHECK_MS);
+                        }
+                    });
+                });
+            }).start();
+        }
+    };
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {

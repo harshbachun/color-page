@@ -65,7 +65,7 @@ let gestureStart: Grade | null = null;
 let openGestures = 0; // several fingers can drag several controls at once
 let toastId = 0;
 /** Per clip: the grade and history the tablet had when it moved to another clip's frame. */
-const memory = new Map<string, Pick<State, 'grade' | 'past' | 'future'>>();
+const memory = new Map<string, Pick<State, 'grade' | 'past' | 'future'> & { dirty: boolean }>();
 
 function emit() { for (const l of listeners) l(); }
 function set(patch: Partial<State>) { state = { ...state, ...patch }; emit(); }
@@ -168,12 +168,21 @@ export function setLoading(info: FrameInfo | null, progress = 0) { set({ loading
 export function showFrame(info: FrameInfo, pushed: ClipGrade | null) {
   const prev = state.frame;
   const sameClip = prev?.clipId === info.clipId;
-  if (prev && !sameClip) memory.set(prev.clipId, { grade: state.grade, past: state.past, future: state.future });
-  const kept = sameClip ? null : memory.get(info.clipId);
+  if (prev && !sameClip) memory.set(prev.clipId, { grade: state.grade, past: state.past, future: state.future, dirty: isDirty(state) });
+  const stored = sameClip ? undefined : memory.get(info.clipId);
+  const kept = stored ? { grade: stored.grade, past: stored.past, future: stored.future } : null;
   set({
     frame: info, loading: null, pushed, before: false,
     ...(sameClip ? {} : kept ?? { grade: gradeFromClip(pushed), past: [], future: [] }),
   });
+}
+
+/** Whether the app can be reloaded on another route (the shell moves it from Wi-Fi to USB) without
+ *  losing work: nothing unpushed on any clip, no drag, push or download under way. */
+export function canMove(): boolean {
+  if (openGestures > 0 || state.pushing || state.loading || isDirty(state)) return false;
+  for (const [clip, m] of memory) if (m.dirty && clip !== state.frame?.clipId) return false;
+  return true;
 }
 
 export function push() {

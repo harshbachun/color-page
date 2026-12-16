@@ -9,7 +9,7 @@
 // Resolve's scripting API allows; see docs/RESOLVE_INTEGRATION.md.
 import type { ParamId, WheelId, WheelValue } from './grade';
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 export const COMPANION_PORT = 47620;
 export const HEALTH_PATH = '/api/health';
 export const PAIR_PATH = '/api/pair';
@@ -90,9 +90,13 @@ export interface Session {
   capturing: boolean;
 }
 
+/** How this connection reaches the companion: a USB cable or wireless debugging (both through
+ *  `adb reverse`), the PC's Wi-Fi address, or a browser on the PC itself (the preview). */
+export type LinkRoute = 'usb' | 'wireless-debugging' | 'wifi' | 'pc';
+
 export type ServerMessage =
   /** `protocol`: a page built for another protocol reloads itself to get the companion's current app. */
-  | { type: 'auth.ok'; deviceId: string; protocol: number }
+  | { type: 'auth.ok'; deviceId: string; protocol: number; route?: LinkRoute }
   | { type: 'auth.failed' }
   | { type: 'resolve'; state: ResolveState }
   | { type: 'session'; session: Session }

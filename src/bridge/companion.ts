@@ -9,9 +9,13 @@
 // switch to whichever route answers.
 import {
   FRAME_PATH, PAIR_PATH, PROTOCOL_VERSION, TOKEN_KEY, WS_PATH,
-  type ClientMessage, type FrameInfo, type ServerMessage,
+  type ClientMessage, type FrameInfo, type ServerMessage, type LinkRoute,
 } from '../shared/protocol';
 import type { Bridge, BridgeEvents, BridgeStatus } from './bridge';
+
+const ROUTE_LABEL: Record<LinkRoute, string> = {
+  usb: 'PC · USB', 'wireless-debugging': 'PC · Wireless debugging', wifi: 'PC · Wi-Fi', pc: 'PC · This computer',
+};
 
 const BACKOFF = [1000, 2000, 4000, 8000, 15000];
 const PING_MS = 4000;
@@ -54,7 +58,7 @@ export function createCompanionBridge(events: BridgeEvents): Bridge {
   function connect() {
     if (disposed || !token) return;
     window.clearTimeout(retryTimer);
-    set({ link: 'connecting', linkLabel: 'Connecting…' });
+    set({ link: 'connecting', linkLabel: 'Connecting…', route: undefined });
     const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${WS_PATH}`);
     ws = sock;
     const authToken = token;
@@ -69,7 +73,7 @@ export function createCompanionBridge(events: BridgeEvents): Bridge {
         case 'auth.ok':
           if (m.protocol !== PROTOCOL_VERSION) { location.reload(); return; } // the companion was updated
           attempt = 0;
-          set({ link: 'connected', linkLabel: 'PC connected', paired: true, pairError: undefined });
+          set({ link: 'connected', linkLabel: m.route ? ROUTE_LABEL[m.route] : 'PC connected', route: m.route, paired: true, pairError: undefined });
           window.clearTimeout(pingTimer);
           pingTimer = window.setInterval(() => {
             if (ws !== sock) return;
@@ -102,12 +106,12 @@ export function createCompanionBridge(events: BridgeEvents): Bridge {
     window.clearInterval(pingTimer); window.clearTimeout(pingTimer);
     if (disposed || !token) return;
     if (attempt >= HAND_TO_SHELL_AFTER && shell()?.lost) {
-      set({ link: 'offline', linkLabel: 'Looking for the PC…', resolve: { ...status.resolve, connected: false } });
+      set({ link: 'offline', linkLabel: 'Looking for the PC…', route: undefined, resolve: { ...status.resolve, connected: false } });
       shell()!.lost();
       return;
     }
     const wait = BACKOFF[Math.min(attempt++, BACKOFF.length - 1)];
-    set({ link: 'offline', linkLabel: `Reconnecting in ${Math.round(wait / 1000)} s`, resolve: { ...status.resolve, connected: false } });
+    set({ link: 'offline', linkLabel: `Reconnecting in ${Math.round(wait / 1000)} s`, route: undefined, resolve: { ...status.resolve, connected: false } });
     retryTimer = window.setTimeout(connect, wait);
   }
 

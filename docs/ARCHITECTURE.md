@@ -9,7 +9,7 @@ ANDROID TABLET (Galaxy Tab A9+, landscape)
     pairing screen (OneTimeCode)  ->  UI  ->  store (grade + undo, per clip)  ->  companion bridge (src/bridge/companion.ts)
     viewer: WebGL2 renderer (src/render/renderer.ts) applies the CDL to the full-resolution frame; a 480 px
     graded copy is read back for the scopes
-        | adb reverse tcp:47620 (USB / wireless debugging) or the PC's Wi-Fi address
+        | adb reverse tcp:47620 (USB / wireless debugging; companion/adb.ts keeps it set up) or the PC's Wi-Fi address
         | HTTP: /api/health, /api/pair, /api/frame/<id> (Bearer)    WebSocket /ws: auth first, then JSON
 WINDOWS PC
   companion/server.ts (Node 24, runs the .ts directly)

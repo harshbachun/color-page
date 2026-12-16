@@ -1,8 +1,24 @@
 // The floating chrome around the grading screen: top bar, the target-node picker, settings sheet, toast.
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { Film, Layers, Minus, Plus, Redo2, Settings, Undo2, Wifi, X } from 'lucide-react';
+import { Cable, Film, Layers, Minus, Monitor, Plus, Redo2, Settings, Undo2, Wifi, WifiOff, X } from 'lucide-react';
 import type { Bridge, BridgeStatus } from '../bridge/bridge';
+import type { LinkRoute } from '../shared/protocol';
 import { redo, revertToPushed, undo, updateSettings, useStore } from '../state/store';
+
+const ROUTE_HINT: Record<LinkRoute | 'none', string> = {
+  usb: 'Connected to the PC by the USB cable (adb).',
+  'wireless-debugging': 'Connected to the PC through wireless debugging (adb over Wi-Fi).',
+  wifi: "Connected to the PC over Wi-Fi, at the PC's network address. Plug in USB for faster frames.",
+  pc: 'Running on the PC itself (the preview).',
+  none: 'Tablet ↔ PC link',
+};
+
+function RouteIcon({ route, connected }: { route?: LinkRoute; connected: boolean }) {
+  if (!connected) return <WifiOff size={15} />;
+  if (route === 'usb') return <Cable size={15} />;
+  if (route === 'pc') return <Monitor size={15} />;
+  return <Wifi size={15} />;
+}
 
 // ---- Top bar ----------------------------------------------------------------------------------------
 
@@ -20,8 +36,8 @@ export function TopBar({ bridge, onSettings }: { bridge: Bridge; onSettings: () 
       </div>
 
       <div className="status-group">
-        <span className={`chip link-${st.link}`} title="Tablet ↔ PC link">
-          <Wifi size={15} /> {st.linkLabel}
+        <span className={`chip link-${st.link}`} title={ROUTE_HINT[st.route ?? 'none']}>
+          <RouteIcon route={st.route} connected={st.link === 'connected'} /> {st.linkLabel}
         </span>
         <span className={`chip ${r.connected ? 'ok' : 'off'}`} title={r.connected ? r.product : r.hint}>
           <span className="dot" /> {r.connected ? (r.page === 'color' ? 'Resolve · Color' : `Resolve · ${r.page ?? '…'}`) : 'Resolve not linked'}
@@ -90,6 +106,7 @@ export function SettingsSheet({ bridge, onClose }: { bridge: Bridge; onClose: ()
         <section className="group">
           <h3>Connection</h3>
           <div className="row"><span>PC</span><b>{st.linkLabel}</b></div>
+          {st.route && <p className="note">{ROUTE_HINT[st.route]}</p>}
           <div className="row"><span>DaVinci Resolve</span><b>{st.resolve.connected ? st.resolve.product ?? 'Connected' : 'Not linked'}</b></div>
           {!st.resolve.connected && <p className="note">{st.resolve.hint ?? 'Waiting for the PC.'}</p>}
           <div className="row-actions">

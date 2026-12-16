@@ -63,14 +63,17 @@ With the tablet on USB or wireless debugging:
 npm run tablet -- -Install
 ```
 
-It installs the APK, runs `adb reverse tcp:47620 tcp:47620` and opens the app. Later, `npm run tablet`
-(without `-Install`) only links and opens it.
+It installs the APK, runs `adb reverse tcp:47620 tcp:47620` and opens the app. You don't need to run
+it again for USB: while the companion runs, it sets up `adb reverse` by itself whenever a tablet with
+Color Page appears on adb (plugged in by USB, replugged, or on wireless debugging). That needs adb (the
+Android SDK's platform-tools, or adb on the PATH) and USB debugging allowed on the tablet for this PC.
 
-The app reaches the PC by whichever route answers, in this order: adb (USB or wireless debugging,
-after `npm run tablet`), an address typed on the waiting page, then the PC's Wi-Fi addresses, which it
-learns the first time it connects. So once it has connected once, it also works over plain Wi-Fi (same
-network as the PC, no adb). If a route dies mid-grade, the app notices within about 15 s and switches to
-one that works; one pairing covers every route.
+The app reaches the PC by whichever route answers, in this order: adb (USB or wireless debugging), an
+address typed on the waiting page, then the PC's Wi-Fi addresses, which it learns the first time it
+connects. So once it has connected once, it also works over plain Wi-Fi (same network as the PC, no
+adb). If a route dies mid-grade, the app notices within about 15 s and switches to one that works. On
+Wi-Fi it moves to USB as soon as USB answers, but only when nothing unpushed would be lost (the move
+reloads the app). One pairing covers every route.
 
 ## Use
 
