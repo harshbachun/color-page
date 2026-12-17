@@ -10,10 +10,12 @@ Sister project of [CodeDeck](https://github.com/harshbachun/codedeck-vscode) (sa
 
 1. **Send a frame from Resolve.** On the Color page, right-click the viewer › **Grab Still** (Resolve's
    own menu item: scripts cannot add menu items). The frame under the playhead reaches the tablet at
-   full resolution (a 1080p frame in about a second). "Get frame" on the tablet does the same without
+   full resolution and **10 bits per channel** (Resolve's DPX export; its PNG and TIFF exports are
+   8-bit), a 1080p frame in about a second over USB. "Get frame" on the tablet does the same without
    adding a still to the gallery.
 2. **Grade it on the tablet.** Lift, Gamma, Gain, Offset and Saturation change the frame live, on the
-   tablet's GPU, with live parade, waveform, vectorscope and histogram beside it. Pinch or double-tap to
+   tablet's GPU (in half float, so pushing a grade hard does not band), with live parade, waveform,
+   vectorscope and histogram beside it. Pinch or double-tap to
    zoom; Before shows the frame without the tablet's grade. Nothing changes in Resolve yet.
 3. **Push to Resolve.** The grade is written to the frame's clip (even if Resolve has moved to another
    clip since) as an ASC CDL on the node you picked. Resolve then shows the tablet's numbers in that
@@ -28,7 +30,8 @@ Sister project of [CodeDeck](https://github.com/harshbachun/codedeck-vscode) (sa
 
 Not available, because Resolve's scripting API has no route for them: Contrast, Pivot, Temp/Tint and the
 other Primaries parameters, HDR wheels, curves, qualifiers, windows, and Resolve's own viewer and scopes.
-See [docs/RESOLVE_INTEGRATION.md](docs/RESOLVE_INTEGRATION.md).
+See [docs/RESOLVE_INTEGRATION.md](docs/RESOLVE_INTEGRATION.md), which also covers the route being
+researched to bring them back (acting as a Tangent panel through Tangent Hub).
 
 ## Set up (once)
 
@@ -68,12 +71,13 @@ it again for USB: while the companion runs, it sets up `adb reverse` by itself w
 Color Page appears on adb (plugged in by USB, replugged, or on wireless debugging). That needs adb (the
 Android SDK's platform-tools, or adb on the PATH) and USB debugging allowed on the tablet for this PC.
 
-The app reaches the PC by whichever route answers, in this order: adb (USB or wireless debugging), an
-address typed on the waiting page, then the PC's Wi-Fi addresses, which it learns the first time it
-connects. So once it has connected once, it also works over plain Wi-Fi (same network as the PC, no
-adb). If a route dies mid-grade, the app notices within about 15 s and switches to one that works. On
-Wi-Fi it moves to USB as soon as USB answers, but only when nothing unpushed would be lost (the move
-reloads the app). One pairing covers every route.
+The app reaches the PC by whichever route answers, trying them all at once: adb (USB or wireless
+debugging), an address typed on the waiting page, the PC found on the same Wi-Fi by itself (a UDP
+broadcast the companion answers), and Wi-Fi addresses it remembers. If the Wi-Fi keeps devices from
+seeing each other, type the address the companion prints. If a route dies mid-grade, the app notices
+within about 7 s, stays on screen and keeps trying, while the tablet looks for another route; it moves
+to one that answers (and from Wi-Fi to USB as soon as USB answers). Unpushed grades are kept through
+every move and reload. One pairing covers every route.
 
 ## Use
 
@@ -81,8 +85,12 @@ reloads the app). One pairing covers every route.
 npm run companion
 ```
 
-1. Start the companion. It prints a 6-digit pairing code (a new one every 2 minutes).
-2. In Resolve: **Workspace › Scripts › Color Page Link** (once per Resolve session).
+1. Start the companion. It prints a 6-digit pairing code (a new one every 2 minutes). If it ever
+   stops by itself it starts again; the tablet reconnects on its own (`~/.color-page/companion.log`
+   says why it stopped).
+2. In Resolve: **Workspace › Scripts › Color Page Link** (once per Resolve session: the free edition
+   has no way to start a script with Resolve). After a Color Page update the running link loads the
+   new version by itself.
 3. On the tablet, type the code once. The tablet stays paired.
 4. On Resolve's Color page, right-click the viewer › **Grab Still**. Grade on the tablet, then
    **Push to Resolve**.

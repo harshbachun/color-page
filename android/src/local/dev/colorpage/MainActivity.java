@@ -24,9 +24,17 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -35,16 +43,21 @@ import java.util.List;
  *   1. 127.0.0.1:47620 through `adb reverse tcp:47620 tcp:47620` (USB or wireless debugging,
  *      scripts/connect-tablet.ps1);
  *   2. an address typed on the waiting page;
- *   3. the PC's Wi-Fi addresses, which the companion reports on /api/health and this shell remembers.
- * While no route answers, a built-in page waits and retries. When the app loses the PC it calls
- * ColorPageShell.lost() and the waiting page looks for a route again. The pairing token is kept here,
- * not in the page's localStorage, so one pairing works on every route.
+ *   3. a companion that answers a UDP broadcast on the Wi-Fi (Wi-Fi discovery: nothing to type, and a PC
+ *      whose address changed is found again);
+ *   4. the PC's Wi-Fi addresses, which the companion reports on /api/health and this shell remembers.
+ * All routes are tried at once. While none answers, a built-in page waits and retries. When the app
+ * loses the PC it calls ColorPageShell.lost(): the app stays on screen (and keeps retrying) while this
+ * looks for a route in the background; the same route answering again just nudges the app, another
+ * route answering moves the app there. The pairing token and the app's unpushed work are kept here,
+ * not in the page's localStorage (which is per address), so they survive moving between routes.
  */
 public class MainActivity extends Activity {
     static final String DEFAULT_ADDRESS = "http://127.0.0.1:47620/";
     private WebView web;
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean showingApp = false;
+    private boolean searching = false; // the app lost the PC; looking for a route behind it
     private String current = DEFAULT_ADDRESS; // the route the app was opened on
     private SharedPreferences prefs;
 
@@ -90,16 +103,86 @@ public class MainActivity extends Activity {
         return prefs.getString("address", DEFAULT_ADDRESS);
     }
 
-    /** Every route to try, adb first. */
-    private List<String> candidates() {
+    /** Every route to try, in order of preference: adb, typed, found on the Wi-Fi now, remembered. */
+    private List<String> candidates(List<String> discovered) {
         List<String> out = new ArrayList<>();
         out.add(DEFAULT_ADDRESS);
         String typed = address();
         if (!out.contains(typed)) out.add(typed);
+        for (String a : discovered) if (!out.contains(a)) out.add(a);
         for (String a : prefs.getString("lan", "").split(",")) {
             if (!a.isEmpty() && !out.contains(a)) out.add(a);
         }
         return out;
+    }
+
+    static final int DISCOVERY_PORT = 47620;
+    static final String DISCOVERY_PROBE = "color-page?";
+
+    /** Asks the Wi-Fi who runs a companion: a UDP broadcast, answered by each companion with its health
+     *  JSON. Returns the addresses the answers came from. Runs on a worker thread; ~0.7 s. */
+    private List<String> discover() {
+        List<String> found = new ArrayList<>();
+        try (DatagramSocket sock = new DatagramSocket()) {
+            sock.setBroadcast(true);
+            sock.setSoTimeout(250);
+            byte[] probe = DISCOVERY_PROBE.getBytes(StandardCharsets.UTF_8);
+            List<InetAddress> targets = new ArrayList<>();
+            targets.add(InetAddress.getByName("255.255.255.255"));
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                    if (ia.getBroadcast() != null && !targets.contains(ia.getBroadcast())) targets.add(ia.getBroadcast());
+                }
+            }
+            for (InetAddress t : targets) {
+                try { sock.send(new DatagramPacket(probe, probe.length, t, DISCOVERY_PORT)); } catch (Exception ignored) { }
+            }
+            long until = System.currentTimeMillis() + 700;
+            byte[] buf = new byte[8192];
+            while (System.currentTimeMillis() < until) {
+                DatagramPacket p = new DatagramPacket(buf, buf.length);
+                try { sock.receive(p); } catch (SocketTimeoutException e) { continue; }
+                String body = new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8);
+                if (!body.contains("\"color-page\"")) continue;
+                int port = new JSONObject(body).optInt("port", DISCOVERY_PORT);
+                String a = "http://" + p.getAddress().getHostAddress() + ":" + port + "/";
+                if (port > 0 && port <= 65535 && !found.contains(a)) found.add(a);
+            }
+        } catch (Exception ignored) {
+        }
+        return found;
+    }
+
+    /** Probes every route at once; returns the first (in preference order) that answered, with its
+     *  health JSON, or null. Runs on a worker thread; at most ~2 s. */
+    private String[] firstAnswering(List<String> routes) {
+        final String[] bodies = new String[routes.size()];
+        List<Thread> threads = new ArrayList<>();
+        for (int i = 0; i < routes.size(); i++) {
+            final int k = i;
+            Thread t = new Thread(() -> bodies[k] = health(routes.get(k)));
+            t.start();
+            threads.add(t);
+        }
+        long until = System.currentTimeMillis() + 2000;
+        for (Thread t : threads) {
+            try { t.join(Math.max(1, until - System.currentTimeMillis())); } catch (InterruptedException ignored) { }
+        }
+        for (int i = 0; i < routes.size(); i++) {
+            if (bodies[i] != null) return new String[] { routes.get(i), bodies[i] };
+        }
+        return null;
+    }
+
+    /** One round of looking: the routes we know, plus what answers on the Wi-Fi. */
+    private String[] look() {
+        String[] hit = firstAnswering(candidates(Collections.emptyList()));
+        if (hit != null && DEFAULT_ADDRESS.equals(hit[0])) return hit; // adb: no need to ask the Wi-Fi
+        List<String> found = discover();
+        if (found.isEmpty()) return hit;
+        String[] wifi = firstAnswering(candidates(found));
+        return wifi != null ? wifi : hit;
     }
 
     /** Remembers the Wi-Fi addresses a companion reported, so it can be found without adb later. */
@@ -148,6 +231,13 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // Back from sleep or another app: the socket may have died meanwhile; let the app check now.
+        if (showingApp) web.evaluateJavascript("typeof colorPageReconnect==='function'&&colorPageReconnect()", null);
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) immersive();
@@ -168,8 +258,9 @@ public class MainActivity extends Activity {
             + "button{margin-top:10px;height:40px;padding:0 18px;border-radius:20px;border:0;background:#2c2c2e;color:#0a84ff;font:inherit;font-weight:500}</style>"
             + "<main><section><div class=spin></div><h1>Waiting for the PC</h1>"
             + "<p>On the PC, run <b style='color:#fff'>npm run companion</b>. Then plug this tablet in by USB "
-            + "(or use wireless debugging) and run <b style='color:#fff'>npm run tablet</b>, or put it on the "
-            + "same Wi-Fi as the PC. Whichever works is used.</p>"
+            + "(or use wireless debugging), or put it on the same Wi-Fi as the PC: it is found by itself. "
+            + "Whichever works is used. If the Wi-Fi blocks devices from seeing each other, type the "
+            + "address the companion prints.</p>"
             + "<input id=a value=\"" + a + "\" spellcheck=false autocapitalize=off>"
             + "<button onclick=\"ColorPageShell.setAddress(document.getElementById('a').value)\">Use this address</button>"
             + "</section></main>";
@@ -179,18 +270,13 @@ public class MainActivity extends Activity {
 
     private void poll() {
         if (showingApp || isFinishing()) return;
-        final List<String> routes = candidates();
         new Thread(() -> {
-            String found = null;
-            for (String a : routes) {
-                String body = health(a);
-                if (body != null) { learn(body); found = a; break; }
-            }
-            final String up = found;
+            final String[] hit = look();
+            if (hit != null) learn(hit[1]);
             main.post(() -> {
                 if (showingApp) return;
-                if (up != null) {
-                    open(up);
+                if (hit != null) {
+                    open(hit[0]);
                 } else {
                     main.postDelayed(this::poll, 1500);
                 }
@@ -198,8 +284,35 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** The app lost the PC and keeps retrying its route; meanwhile look for any route that answers. */
+    private void search() {
+        if (!showingApp || !searching || isFinishing()) return;
+        new Thread(() -> {
+            final String[] hit = look();
+            main.post(() -> {
+                if (!showingApp || !searching) return;
+                if (hit == null) { main.postDelayed(this::search, 1500); return; }
+                learn(hit[1]);
+                if (hit[0].equals(current)) {
+                    // Same route is back: the app reconnects on its own; make it try now.
+                    web.evaluateJavascript("typeof colorPageReconnect==='function'&&colorPageReconnect()", null);
+                    main.postDelayed(this::search, 3000);
+                    return;
+                }
+                // Another route answers (USB plugged in, or the PC's Wi-Fi address changed): move there
+                // once the app says nothing is under way. Unpushed grades are saved by the app first.
+                web.evaluateJavascript("typeof colorPageCanMove==='function'&&colorPageCanMove()", (v) -> {
+                    if (!showingApp || !searching) return;
+                    if ("true".equals(v)) { searching = false; open(hit[0]); }
+                    else main.postDelayed(this::search, 1500);
+                });
+            });
+        }).start();
+    }
+
     private void open(String route) {
         showingApp = true;
+        searching = false;
         current = route;
         web.loadUrl(route);
         main.removeCallbacks(usbCheck);
@@ -262,12 +375,32 @@ public class MainActivity extends Activity {
             prefs.edit().putString("token", v).apply();
         }
 
-        /** The app lost the PC on this route: look for a route that answers. */
+        /** The app lost the PC on this route: look for a route that answers, behind the app. */
         @JavascriptInterface
         public void lost() {
             main.post(() -> {
-                if (showingApp) showWaiting();
+                if (!showingApp || searching) return;
+                searching = true;
+                search();
             });
+        }
+
+        /** The app is connected again: stop looking. */
+        @JavascriptInterface
+        public void found() {
+            main.post(() -> searching = false);
+        }
+
+        /** The app's unpushed grades (JSON), kept here so they survive a reload on another route. */
+        @JavascriptInterface
+        public String getWork() {
+            return prefs.getString("work", "");
+        }
+
+        @JavascriptInterface
+        public void setWork(String value) {
+            if (value == null || value.length() > 512 * 1024) return;
+            prefs.edit().putString("work", value).apply();
         }
 
         @JavascriptInterface

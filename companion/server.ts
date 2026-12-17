@@ -11,7 +11,8 @@
 //
 // Workflow: a frame reaches the tablet when the user grabs a still in Resolve (right-click the viewer >
 // Grab Still: the link sees the gallery grow) or taps "Get frame" on the tablet. The link exports the
-// current frame at full resolution; this server repacks the PNG smaller and the tablet downloads it.
+// current frame at full resolution; this server turns it into a PNG (16-bit when Resolve's export
+// was) and the tablet downloads it.
 // The tablet grades it locally; "Push to Resolve" writes the grade to the frame's clip as a CDL.
 // Resolve's API cannot read a grade back, so the companion remembers what it pushed to each clip
 // (~/.color-page/grades.json): the tablet starts from it, and the next export of that clip sets that
@@ -22,14 +23,14 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-import * as zlib from 'node:zlib';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   COMPANION_PORT, FRAME_PATH, HEALTH_PATH, PAIR_PATH, PROTOCOL_VERSION, WS_PATH,
   type ClientMessage, type ClipGrade, type FrameInfo, type LinkRoute, type ResolveState, type ServerMessage, type Session,
 } from '../src/shared/protocol.ts';
 import { adbRoutes, watchAdb } from './adb.ts';
+import { startDiscovery } from './discovery.ts';
+import { prepareFrame } from './frame.ts';
 import { cdlFromGrade, type Cdl } from './cdl.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -45,21 +46,39 @@ const LINK_PATH = '/api/link';
 /** CP_PORT: run on another port (e.g. a second companion for testing); the tablet app expects 47620. */
 const PORT = Number(process.env.CP_PORT) || COMPANION_PORT;
 /** Must match LINK_VERSION in resolve/Color Page Link.py; an older script is told to stop. */
-const LINK_VERSION = 4;
+const LINK_VERSION = 6;
 const CODE_TTL_MS = 120_000;
 const LINK_STALE_MS = 2500;
 const KEEP_FRAMES = 3;
 const RUN_LINK = 'In Resolve: Workspace › Scripts › Color Page Link';
 
-const log = (s: string) => console.log(`${new Date().toLocaleTimeString()}  ${s}`);
 fs.mkdirSync(FRAMES, { recursive: true });
+const LOG_FILE = path.join(DATA, 'companion.log');
+/** One line to the console and to ~/.color-page/companion.log (kept short: cut to its last half at 1 MB). */
+const log = (s: string) => {
+  const line = `${new Date().toLocaleTimeString()}  ${s}`;
+  console.log(line);
+  try {
+    if (fs.existsSync(LOG_FILE) && fs.statSync(LOG_FILE).size > 1_000_000) fs.writeFileSync(LOG_FILE, fs.readFileSync(LOG_FILE, 'utf8').slice(-500_000));
+    fs.appendFileSync(LOG_FILE, `${new Date().toISOString()}  ${s}\n`);
+  } catch { /* the log is a help, never a reason to stop */ }
+};
+// A crash used to end the companion with no word (exit code 4, 16 Dec). Say why, in the log; the
+// supervisor (companion/run.ts) starts it again.
+process.on('uncaughtException', (e) => { log(`Crashed: ${e.stack ?? e}`); process.exit(70); });
+process.on('unhandledRejection', (e) => { log(`Unhandled: ${(e as Error)?.stack ?? e}`); });
 const readJsonFile = <T>(file: string, fallback: T): T => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
 const writeJsonFile = (file: string, v: unknown) => fs.writeFileSync(file, JSON.stringify(v, null, 2));
 
 // ── hosts we answer to (loopback + this PC's LAN IPv4 addresses, any port) ────────────────────────
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
-const lanAddresses = () => Object.values(os.networkInterfaces()).flat()
-  .filter((a): a is os.NetworkInterfaceInfo => !!a && a.family === 'IPv4' && !a.internal).map((a) => a.address);
+const VIRTUAL = /vethernet|virtual|vmware|vbox|hyper-v|wsl|docker|loopback|tailscale|zerotier|vpn|tap-|tun/i;
+/** This PC's IPv4 addresses: real adapters first (Wi-Fi, Ethernet), then virtual ones, no link-local. */
+const lanAddresses = () => Object.entries(os.networkInterfaces())
+  .flatMap(([name, list]) => (list ?? []).map((a) => ({ name, a })))
+  .filter(({ a }) => a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.'))
+  .sort((x, y) => Number(VIRTUAL.test(x.name)) - Number(VIRTUAL.test(y.name)))
+  .map(({ a }) => a.address);
 const hostName = (hostHeader: string) => hostHeader.replace(/:\d+$/, '').toLowerCase();
 function hostAllowed(h: string | undefined): boolean {
   if (!h) return false;
@@ -80,10 +99,15 @@ function routeOf(req: http.IncomingMessage): LinkRoute {
   let port = '';
   try { port = new URL(req.headers.origin ?? '').port; } catch { /* no origin */ }
   const adb = adbRoutes();
-  if (port === String(COMPANION_PORT) && (adb.usb || adb.wireless)) return adb.usb ? 'usb' : 'wireless-debugging';
+  if (port === String(COMPANION_PORT)) {
+    // One route label per connection; with several devices on adb at once, a cable is the likeliest.
+    if (adb.usb) return 'usb';
+    if (adb.wireless) return 'wireless-debugging';
+    if (adb.emulator) return 'emulator';
+  }
   return 'pc';
 }
-const ROUTE_NAMES: Record<LinkRoute, string> = { usb: 'USB', 'wireless-debugging': 'wireless debugging', wifi: 'Wi-Fi', pc: 'this PC' };
+const ROUTE_NAMES: Record<LinkRoute, string> = { usb: 'USB', 'wireless-debugging': 'wireless debugging', emulator: 'the emulator', wifi: 'Wi-Fi', pc: 'this PC' };
 
 // ── pairing ───────────────────────────────────────────────────────────────────────────────────────
 let code: { value: string; expires: number; tries: number } | null = null;
@@ -130,44 +154,26 @@ const cdlStrings = (c: Cdl) => {
 
 // ── frames for the tablet ────────────────────────────────────────────────────────────────────────
 interface StoredFrame { info: FrameInfo; file: string }
-const frames: StoredFrame[] = []; // newest last
+// The last few frames are listed in frames/index.json, so a restarted companion (after a crash, or
+// Ctrl+C and start again) still serves the frame the tablet is grading, and Push still works.
+const FRAMES_INDEX = path.join(FRAMES, 'index.json');
+const frames: StoredFrame[] = readJsonFile<StoredFrame[]>(FRAMES_INDEX, [])
+  .filter((f) => f?.info?.id && path.dirname(path.resolve(f.file)) === path.resolve(FRAMES) && fs.existsSync(f.file))
+  .map((f) => ({ ...f, info: { ...f.info, bitDepth: f.info.bitDepth ?? 8 } })); // newest last
 const currentFrame = () => frames.at(-1) ?? null;
-
-const inflate = promisify(zlib.inflate), deflate = promisify(zlib.deflate);
-/** Resolve writes PNGs uncompressed (6 MB for HD, 25 MB for UHD); recompressing the image data
- *  losslessly makes them several times smaller for Wi-Fi. Returns the width/height from IHDR. */
-async function repackPng(file: string): Promise<{ width: number; height: number; bytes: number }> {
-  const buf = fs.readFileSync(file);
-  if (buf.length < 33 || buf.toString('latin1', 12, 16) !== 'IHDR') throw new Error('not a PNG');
-  const width = buf.readUInt32BE(16), height = buf.readUInt32BE(20);
-  const before: Buffer[] = [], after: Buffer[] = [], idat: Buffer[] = [];
-  for (let i = 8; i + 12 <= buf.length;) {
-    const len = buf.readUInt32BE(i), type = buf.toString('latin1', i + 4, i + 8);
-    const chunk = buf.subarray(i, i + 12 + len);
-    if (type === 'IDAT') idat.push(buf.subarray(i + 8, i + 8 + len));
-    else (idat.length ? after : before).push(chunk);
-    i += 12 + len;
-  }
-  const packed = await deflate(await inflate(Buffer.concat(idat)), { level: 6 });
-  if (packed.length >= Buffer.concat(idat).length) return { width, height, bytes: buf.length };
-  const head = Buffer.alloc(8);
-  head.writeUInt32BE(packed.length, 0);
-  head.write('IDAT', 4, 'latin1');
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(zlib.crc32(packed, zlib.crc32('IDAT')) >>> 0, 0);
-  const out = Buffer.concat([buf.subarray(0, 8), ...before, head, packed, crc, ...after]);
-  fs.writeFileSync(file, out);
-  return { width, height, bytes: out.length };
-}
 
 function forgetOldFrames() {
   while (frames.length > KEEP_FRAMES) {
     const old = frames.shift()!;
     fs.rm(old.file, { force: true }, () => {});
   }
+  writeJsonFile(FRAMES_INDEX, frames);
 }
-// Frames from an earlier run are not served (their ids are gone); clear them out.
-for (const f of fs.readdirSync(FRAMES)) if (f.endsWith('.png')) fs.rmSync(path.join(FRAMES, f), { force: true });
+// Anything else in frames/ (a half-written export, a frame no longer listed) is removed.
+{
+  const kept = new Set(frames.map((f) => path.basename(f.file)));
+  for (const f of fs.readdirSync(FRAMES)) if (/\.(png|tif|dpx)$/.test(f) && !kept.has(f)) fs.rmSync(path.join(FRAMES, f), { force: true });
+}
 
 // ── Resolve link (state from the in-Resolve script, commands back to it) ─────────────────────────
 const link = readJsonFile<{ port: number; key: string } | null>(LINK_FILE, null)
@@ -185,7 +191,9 @@ const queued: { op: string; [k: string]: unknown }[] = [];
 const pushes = new Map<string, { clipId: string; clipName: string; grade: ClipGrade; node: number }>();
 let lastError = '';
 
-const linkAlive = () => Date.now() - lastPoll < LINK_STALE_MS;
+/** The link polls several times a second, except while Resolve exports a frame (the script waits for
+ *  it): a UHD export can take seconds, and Resolve is not gone meanwhile. */
+const linkAlive = () => Date.now() - lastPoll < (capture ? 25_000 : LINK_STALE_MS);
 const publicResolveState = (): ResolveState => (linkAlive() ? resolveState : {
   connected: false, hint: staleLinkSeen ? 'Color Page was updated: run Color Page Link again in Resolve (Workspace › Scripts)' : RUN_LINK,
 });
@@ -263,18 +271,19 @@ async function onCaptured(r: any) {
   capture = null;
   if (!r.ok) { reportError(r.error ?? 'The frame export failed'); broadcastSession(); return; }
   try {
-    const file = path.resolve(String(r.path));
-    if (path.dirname(file) !== path.resolve(FRAMES)) throw new Error('unexpected frame path');
+    const exported = path.resolve(String(r.path));
+    if (path.dirname(exported) !== path.resolve(FRAMES)) throw new Error('unexpected frame path');
+    const file = path.join(FRAMES, `${c.id}.png`);
     const t0 = Date.now();
-    const { width, height, bytes } = await repackPng(file);
+    const { width, height, bitDepth, bytes } = await prepareFrame(exported, file);
     const clip = r.clip ?? {};
     const info: FrameInfo = {
       id: c.id, clipId: String(clip.id), clipName: String(clip.name ?? ''), index: Number(clip.index) || 0, count: Number(clip.count) || 0,
-      timecode: clip.timecode, width, height, bytes, at: Date.now(), source: c.source, neutralised: !!r.neutralised,
+      timecode: clip.timecode, width, height, bitDepth, bytes, at: Date.now(), source: c.source, neutralised: !!r.neutralised,
     };
     frames.push({ info, file });
     forgetOldFrames();
-    log(`Frame for the tablet: ${info.clipName} ${info.timecode ?? ''} ${width}×${height}, ${(bytes / 1e6).toFixed(1)} MB (packed in ${Date.now() - t0} ms)${info.neutralised ? ', Color Page node neutral' : ''}`);
+    log(`Frame for the tablet: ${info.clipName} ${info.timecode ?? ''} ${width}×${height} ${bitDepth}-bit${r.format ? ` from ${String(r.format).toUpperCase()}` : ''}, ${(bytes / 1e6).toFixed(1)} MB (packed in ${Date.now() - t0} ms)${info.neutralised ? ', Color Page node neutral' : ''}`);
     broadcastSession();
   } catch (e) {
     reportError(`Could not read the exported frame: ${(e as Error).message}`);
@@ -284,9 +293,10 @@ async function onCaptured(r: any) {
 
 function onLinkPoll(body: { version?: number; state?: ResolveState & { grabs?: number }; results?: any[] }): unknown {
   if (body.version !== LINK_VERSION) {
-    if (!staleLinkSeen) log('An older Color Page Link is running in Resolve: told it to stop. Run it again from Workspace › Scripts.');
+    if (!staleLinkSeen) log('An older Color Page Link is running in Resolve: told it to load the new one (from 1.1.3 it does that by itself; an older one stops, then run it again from Workspace › Scripts)');
     staleLinkSeen = true;
-    return { stop: true, reason: 'Color Page was updated. Run Workspace > Scripts > Color Page Link again.' };
+    // `want`: a link from 1.1.3 on loads the newer installed copy (installLink) and carries on.
+    return { stop: true, want: LINK_VERSION, reason: 'Color Page was updated. Run Workspace > Scripts > Color Page Link again.' };
   }
   if (!linkAlive()) { log(`Resolve linked: ${body.state?.product ?? 'Resolve'}`); lastGrabs = null; }
   staleLinkSeen = false;
@@ -321,6 +331,8 @@ function onLinkPoll(body: { version?: number; state?: ResolveState & { grabs?: n
   return { commands: commandsForLink() };
 }
 
+const health = () => ({ app: 'color-page', protocol: PROTOCOL_VERSION, resolve: linkAlive(), port: PORT, lan: lanAddresses() });
+
 // ── HTTP ──────────────────────────────────────────────────────────────────────────────────────────
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
@@ -344,9 +356,7 @@ const server = http.createServer(async (req, res) => {
 
     // `lan`: the Android shell remembers these, so it can reach this PC over Wi-Fi when adb (USB or
     // wireless debugging) is not linking it.
-    if (url.pathname === HEALTH_PATH) {
-      return reply(res, 200, { app: 'color-page', protocol: PROTOCOL_VERSION, resolve: linkAlive(), port: PORT, lan: lanAddresses() });
-    }
+    if (url.pathname === HEALTH_PATH) return reply(res, 200, health());
 
     if (url.pathname === PAIR_PATH && req.method === 'POST') {
       const body = await readJson(req, 1000);
@@ -406,13 +416,14 @@ server.on('upgrade', (req, socket, head) => {
     const refill = setInterval(() => { budget = 100; }, 1000);
     // Heartbeat: a tablet whose route died (USB pulled, Wi-Fi or wireless debugging dropped) can leave
     // a socket that never closes; cut it so the tablet's own watchdog reconnects on a route that works.
+    // Every 5 s, so a dead socket is gone within 10 s.
     let alive = true;
     ws.on('pong', () => { alive = true; });
     const heartbeat = setInterval(() => {
       if (!alive) { ws.terminate(); return; }
       alive = false;
       ws.ping();
-    }, 10_000);
+    }, 5_000);
     ws.on('message', (data) => {
       if (--budget < 0) return;
       let m: ClientMessage;
@@ -439,18 +450,34 @@ server.on('upgrade', (req, socket, head) => {
   });
 });
 
+/** Keeps the copy of the link script in Resolve's Scripts menu current, once it has been installed
+ *  (npm run resolve:install), so a running link can load the newer one after an update. */
+function installLink() {
+  if (!process.env.APPDATA) return;
+  const dest = path.join(process.env.APPDATA, 'Blackmagic Design', 'DaVinci Resolve', 'Support', 'Fusion', 'Scripts', 'Utility', 'Color Page Link.py');
+  const src = path.join(ROOT, 'resolve', 'Color Page Link.py');
+  try {
+    if (!fs.existsSync(dest)) return;
+    const want = fs.readFileSync(src);
+    if (!fs.readFileSync(dest).equals(want)) { fs.writeFileSync(dest, want); log('Updated Color Page Link in Resolve\'s Scripts menu'); }
+  } catch (e) { log(`Could not update Color Page Link in Resolve's Scripts menu: ${(e as Error).message}`); }
+}
+
 // Look at adb once before accepting connections (at most 3 s), so a tablet reconnecting right away
 // over USB is labelled as such.
+installLink();
 const adbChecked = watchAdb(PORT, log);
 void Promise.race([adbChecked, new Promise((r) => setTimeout(r, 3000))]).then(() => server.listen(PORT, '0.0.0.0', () => {
   log(`Color Page companion on port ${PORT}`);
   if (!fs.existsSync(path.join(DIST, 'index.html'))) log('dist/ is missing: run "npm run build" so the tablet has an app to load');
   log('Tablet over USB / wireless debugging: plug it in; the route is set up by itself (needs adb)');
-  for (const a of lanAddresses()) log(`Tablet over Wi-Fi: http://${a}:${PORT}/`);
+  for (const a of lanAddresses()) log(`Tablet over Wi-Fi: http://${a}:${PORT}/ (found by itself on the same network)`);
+  startDiscovery(PORT, health, log);
   log(`Resolve: ${RUN_LINK}  (install it once with "npm run resolve:install")`);
   log('Send a frame: in Resolve\'s Color page, right-click the viewer › Grab Still (or "Get frame" on the tablet)');
   log(`${devices.length} paired tablet(s) on file; writing to node ${settings.node}`);
   newCode();
   setInterval(() => { if (!code || Date.now() > code.expires) newCode(); }, 5000);
 }));
-server.on('error', (e) => { console.error(`Cannot start: ${(e as Error).message}`); process.exit(1); });
+// 78: could not start (port taken...); the supervisor does not retry that.
+server.on('error', (e) => { log(`Cannot start: ${(e as Error).message}`); process.exit(78); });

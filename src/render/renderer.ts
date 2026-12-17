@@ -3,9 +3,19 @@
 // (SAMPLE_W wide) is graded the same way and read back for the scopes, at most ~15 times a second.
 //
 // One renderer for the app: its canvas is moved into the viewer, so the frame survives re-renders.
+//
+// Frames come as an ImageBitmap (8-bit, from the browser's PNG decoder) or as half floats (deeper
+// frames, Resolve's 10-bit DPX, through png16.ts): RGB16F textures, graded in float, so pushing a
+// grade far does not band the way an 8-bit source does. The scopes' copy of a 16-bit frame comes pre-filtered with it (a half-float
+// texture cannot have mipmaps without an extension).
 import { IDENTITY_CDL, type Cdl } from '../shared/cdl';
+import type { HalfImage } from './png16';
 
-const SAMPLE_W = 480;
+export const SAMPLE_W = 480;
+
+/** A frame for the GPU. */
+export type FrameImage = { kind: 'bitmap'; bitmap: ImageBitmap } | ({ kind: 'half' } & HalfImage);
+const dims = (f: FrameImage) => (f.kind === 'bitmap' ? { w: f.bitmap.width, h: f.bitmap.height } : { w: f.width, h: f.height });
 const SAMPLE_EVERY_MS = 66;
 
 const VS = `#version 300 es
@@ -40,8 +50,10 @@ class Renderer {
   private tex: WebGLTexture | null = null;
   private fbo: WebGLFramebuffer | null = null;
   private sampleTex: WebGLTexture | null = null;
+  /** 16-bit frames: the small, pre-filtered copy the scopes are graded from. */
+  private smallTex: WebGLTexture | null = null;
   private u: Record<string, WebGLUniformLocation | null> = {};
-  private image: ImageBitmap | null = null;
+  private image: FrameImage | null = null;
   private cdl: Cdl = IDENTITY_CDL;
   private sw = 0; private sh = 0;
   private sample: Uint8Array<ArrayBuffer> = new Uint8Array(0);
@@ -83,35 +95,51 @@ class Renderer {
     this.tex = gl.createTexture();
     this.fbo = gl.createFramebuffer();
     this.sampleTex = gl.createTexture();
+    this.smallTex = gl.createTexture();
   }
 
   /** Shows a new frame. Throws if the GPU cannot hold it. */
-  setImage(bitmap: ImageBitmap) {
-    this.image?.close();
-    this.image = bitmap;
-    this.upload(bitmap);
+  setImage(img: FrameImage) {
+    if (this.image?.kind === 'bitmap') this.image.bitmap.close();
+    this.image = img;
+    this.upload(img);
     this.schedule();
   }
 
-  private upload(bitmap: ImageBitmap) {
+  private upload(img: FrameImage) {
     const gl = this.gl;
     if (!gl) throw new Error(this.error ?? 'The GPU is not available');
+    const { w, h } = dims(img);
     const max = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
-    if (bitmap.width > max || bitmap.height > max) throw new Error(`The frame is ${bitmap.width}×${bitmap.height}; this tablet's GPU takes up to ${max}`);
-    this.canvas.width = bitmap.width;
-    this.canvas.height = bitmap.height;
+    if (w > max || h > max) throw new Error(`The frame is ${w}×${h}; this tablet's GPU takes up to ${max}`);
+    this.canvas.width = w;
+    this.canvas.height = h;
+    const params = (min: number) => {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, min);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    };
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
-    gl.generateMipmap(gl.TEXTURE_2D); // the scopes' copy is a minified read of the full frame
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.sw = Math.min(SAMPLE_W, bitmap.width);
-    this.sh = Math.max(1, Math.round((this.sw * bitmap.height) / bitmap.width));
+    if (img.kind === 'bitmap') {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img.bitmap);
+      gl.generateMipmap(gl.TEXTURE_2D); // the scopes' copy is a minified read of the full frame
+      params(gl.LINEAR_MIPMAP_LINEAR);
+    } else {
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2); // rows are 6 bytes a pixel
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16F, w, h, 0, gl.RGB, gl.HALF_FLOAT, img.data);
+      params(gl.LINEAR);
+      gl.bindTexture(gl.TEXTURE_2D, this.smallTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16F, img.small.w, img.small.h, 0, gl.RGB, gl.HALF_FLOAT, img.small.data);
+      params(gl.NEAREST);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      if (gl.getError() !== gl.NO_ERROR) throw new Error('This tablet\'s GPU did not take the 16-bit frame');
+    }
+    this.sw = img.kind === 'half' ? img.small.w : Math.min(SAMPLE_W, w);
+    this.sh = img.kind === 'half' ? img.small.h : Math.max(1, Math.round((this.sw * h) / w));
     gl.bindTexture(gl.TEXTURE_2D, this.sampleTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.sw, this.sh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -134,18 +162,21 @@ class Renderer {
     return () => { this.listeners.delete(l); };
   }
 
-  get size() { return this.image ? { w: this.image.width, h: this.image.height } : null; }
+  get size() { return this.image ? dims(this.image) : null; }
+
+  /** Whether the frame on the GPU is held as half floats (a frame deeper than 8 bits). */
+  get isHalf(): boolean { return this.image?.kind === 'half'; }
 
   private schedule() {
     if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.render(); });
   }
 
-  private draw(w: number, h: number) {
+  private draw(w: number, h: number, scopes = false) {
     const gl = this.gl!, c = this.cdl;
     gl.viewport(0, 0, w, h);
     gl.useProgram(this.prog);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.tex);
+    gl.bindTexture(gl.TEXTURE_2D, scopes && this.image?.kind === 'half' ? this.smallTex : this.tex);
     gl.uniform1i(this.u.img, 0);
     gl.uniform3fv(this.u.slope, c.slope);
     gl.uniform3fv(this.u.offs, c.offset);
@@ -169,7 +200,7 @@ class Renderer {
     const gl = this.gl;
     if (!gl || !this.image) return;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
-    this.draw(this.sw, this.sh);
+    this.draw(this.sw, this.sh, true);
     gl.readPixels(0, 0, this.sw, this.sh, gl.RGBA, gl.UNSIGNED_BYTE, this.sample);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.lastSample = performance.now();

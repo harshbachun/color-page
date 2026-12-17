@@ -4,24 +4,31 @@
 
 ```text
 ANDROID TABLET (Galaxy Tab A9+, landscape)
-  android/: thin Java WebView shell (no Gradle), full screen, opens http://127.0.0.1:47620/
+  android/: thin Java WebView shell (no Gradle), full screen; probes every route at once (adb, typed,
+    UDP discovery on the Wi-Fi, remembered), looks for another route behind the app when it loses the PC,
+    keeps the pairing token and unpushed grades (route-independent)
   Color Page web app (React, src/)
     pairing screen (OneTimeCode)  ->  UI  ->  store (grade + undo, per clip)  ->  companion bridge (src/bridge/companion.ts)
-    viewer: WebGL2 renderer (src/render/renderer.ts) applies the CDL to the full-resolution frame; a 480 px
-    graded copy is read back for the scopes
-        | adb reverse tcp:47620 (USB / wireless debugging; companion/adb.ts keeps it set up) or the PC's Wi-Fi address
+    viewer: WebGL2 renderer (src/render/renderer.ts) applies the CDL to the full-resolution frame (RGBA8,
+    or RGB16F half floats for 10-bit frames decoded in a worker by src/render/png16.ts); a 480 px graded
+    copy is read back for the scopes
+        | adb reverse tcp:47620 (USB / wireless debugging / emulator; companion/adb.ts keeps it set up) or the PC's Wi-Fi address
         | HTTP: /api/health, /api/pair, /api/frame/<id> (Bearer)    WebSocket /ws: auth first, then JSON
+        | UDP 47620: "color-page?" broadcast -> health JSON (companion/discovery.ts)
 WINDOWS PC
+  companion/run.ts: supervisor, restarts server.ts after a crash (log: ~/.color-page/companion.log)
   companion/server.ts (Node 24, runs the .ts directly)
     serves dist/, pairing (6-digit code, 2 min, 5 tries) -> token (sha256 stored in ~/.color-page)
     Host/Origin checks, WebSocket auth, rate limit
     /api/link (loopback + key)  <-- polled by the link script inside Resolve
     src/shared/cdl.ts: grade -> ASC CDL (measured mapping), shared with the tablet's shader
-    ~/.color-page/frames: frames exported for the tablet (PNG repacked smaller; the last 3 kept)
+    ~/.color-page/frames: frames for the tablet (companion/frame.ts: Resolve's 10-bit DPX -> 16-bit PNG,
+    8-bit PNG repacked smaller; the last 3 kept, listed in index.json so a restart keeps them)
     ~/.color-page/grades.json: what Color Page pushed to each clip (Resolve cannot read it back)
 DAVINCI RESOLVE 21 (free)
   resolve/Color Page Link.py, started from Workspace > Scripts: reports state, node tools and Grab Stills;
-  runs ExportCurrentFrameAsStill (capture) and SetCDL (push) and OpenPage
+  runs ExportCurrentFrameAsStill (capture, .dpx) and SetCDL (push) and OpenPage; loads a newer copy of
+  itself when the companion is updated
 ```
 
 Grading is local to the tablet: the controls only change the store, the viewer and scopes follow. The
@@ -51,9 +58,9 @@ Inspected: `C:\Users\harsh\Documents\Obsidian\VS Code Tablet Companion` (CodeDec
 |---|---|
 | `shared/grade.ts` | Grade model with Resolve's ranges/defaults, wheel ↔ puck maths (Rec.709 vectorscope layout, luma-preserving balance) |
 | `shared/protocol.ts` | Wire protocol (tablet ↔ PC), and which controls reach Resolve (`ROUTED_*`) |
-| `bridge/bridge.ts`, `bridge/companion.ts` | `Bridge` interface; WebSocket client with pairing, reconnect back-off and route fallback; frame download with progress |
-| `state/store.ts`, `state/frames.ts` | External store via `useSyncExternalStore`: the grade, undo/redo per clip (one step per gesture, safe with several fingers), the frame, push state, settings, haptics; frames.ts downloads a new frame and hands it to the renderer |
-| `render/renderer.ts` | WebGL2: the CDL on the full-resolution frame, plus a small graded copy for the scopes |
+| `bridge/bridge.ts`, `bridge/companion.ts` | `Bridge` interface; WebSocket client with pairing, watchdog (2 s ping, dead at 7 s), 1-2-4 s back-off, retry on wake, hand-off to the shell; frame download with progress, 16-bit decode in a worker |
+| `state/store.ts`, `state/frames.ts` | External store via `useSyncExternalStore`: the grade, undo/redo per clip (one step per gesture, safe with several fingers), unpushed work saved outside the page, the frame, push state, settings, haptics; frames.ts downloads a new frame and hands it to the renderer |
+| `render/renderer.ts`, `render/png16.ts` | WebGL2: the CDL on the full-resolution frame (8-bit or half float), plus a small graded copy for the scopes; 16-bit PNG decoder |
 | `components/Viewer.tsx` | The frame: fit, pinch / double-tap zoom, pan, Before, Get frame |
 | `components/gesture.ts` | Pointer Events: relative drag, double-tap, long-press; per-control pointer capture, so two wheels can be dragged at once |
 | `components/ColorWheel.tsx` | Wheel: relative puck drag, master jog strip, master arc, YRGB readouts, double-tap / reset / long-press entry |

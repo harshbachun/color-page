@@ -314,6 +314,80 @@ button:disabled { opacity: 0.35; cursor: default; }
 .key:active { background: #48484a; transform: scale(0.96); }
 .numpad-actions { display: grid; grid-template-columns: 56px 1fr 1fr; gap: 8px; }
 
+/* ---- Toast ---------------------------------------------------------------------------------- */
+.toast {
+  position: absolute; left: 50%; top: 84px; transform: translate(-50%, -10px); z-index: 30;
+  padding: 9px 16px; border-radius: 999px; background: #2c2c2e; border: 1px solid var(--float-edge);
+  font-size: 13.5px; font-weight: 550; opacity: 0; pointer-events: none;
+  transition: opacity 0.2s, transform 0.25s var(--ease);
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.error { background: #3a1f1d; border-color: rgb(255 69 58 / 0.5); color: #ffd6d3; }
+
+/* ---- Pairing (CodeDeck's screen, card and code field) ------------------------------------------ */
+.pair { height: 100%; display: grid; place-items: center; padding: 16px; }
+/* One centred column: title, one line of instruction, the code field (OneTimeCode), a message line
+   that always keeps its height (no jump when an error appears), and the small print, in one #171717 card. */
+.pair-card {
+  width: min(460px, 100%); display: flex; flex-direction: column; align-items: center; text-align: center; gap: 14px;
+  background: #171717; border-radius: 16px; padding: 36px 32px 32px;
+}
+.pair-card h1 { margin: 0; font-size: 26px; letter-spacing: -0.01em; }
+.pair-card p { margin: 0; }
+.pair-lead { color: var(--muted); max-width: 34ch; }
+.pair-lead b { color: var(--text); font-weight: 600; }
+.pair-card .otp { margin: 10px 0 2px; }
+.pair-msg { min-height: 1.4em; font-size: 14px; color: var(--muted); }
+.pair-msg.error { color: var(--err); }
+.evidence { color: var(--faint); font-size: 13px; max-width: 40ch; }
+.app-enter { animation: fade 0.35s ease-out both; }
+
+/* SVG filter defs live in the DOM but are never painted. */
+.liq-defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+/* ══ One-time code (copied from CodeDeck; Bencho, MIT) ══ */
+.otp {
+  --card: var(--surface-2);
+  --fill-slab: var(--surface-2);
+  --fill-on: var(--text);
+  --ink: var(--text);
+  --font-ui: var(--font);
+  position: relative; font-family: var(--font-ui); display: grid; place-items: center;
+}
+.otp-row { position: relative; }
+.otp-goo { position: absolute; inset: 0; }
+/* one colour under the filter, or the threshold smears two */
+.otp-cell { position: absolute; left: 0; top: 0; height: 100%; background: var(--fill-slab, var(--card)); }
+.otp-slot { position: absolute; left: 0; top: 0; height: 100%; display: grid; place-items: center; pointer-events: none; }
+.otp-digit {
+  font-size: 20px; font-weight: 500; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
+  color: var(--fill-on, var(--ink)); animation: otp-in 300ms cubic-bezier(0.22, 1, 0.36, 1) both; transition: color 160ms ease;
+}
+.otp[data-phase="no"] .otp-digit { color: #e5484d; }
+.otp-caret {
+  position: absolute; left: 0; top: 50%; width: 2px; height: 18px; margin-top: -9px; border-radius: 2px;
+  background: var(--fill-on, var(--ink)); opacity: 0; pointer-events: none; transition: opacity 160ms ease;
+}
+.otp-caret[data-on="true"] { opacity: 1; animation: otp-breathe 1.1s ease-in-out infinite alternate; }
+.otp-ok {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px;
+  font-size: 14px; font-weight: 400; color: var(--fill-on, var(--ink)); pointer-events: none; letter-spacing: -0.01em;
+}
+/* the field: over the whole row, there and invisible. 16px so the page does not zoom on focus. */
+.otp-field {
+  position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; padding: 0; font-size: 16px;
+  caret-color: transparent; cursor: text; letter-spacing: -0.01em; user-select: text; -webkit-user-select: text;
+}
+.otp[data-phase="ok"] .otp-field { cursor: pointer; }
+/* CodeDeck: the accepted capsule's check and word in the success green. */
+.pair-card .otp-ok { color: var(--ok); font-weight: 500; }
+@media (prefers-reduced-motion: reduce) { .otp-digit, .otp-caret[data-on="true"] { animation: none; } }
+@keyframes otp-in {
+  from { transform: translateY(45%) scale(0.86); opacity: 0; filter: blur(3px); }
+  to { transform: none; opacity: 1; filter: none; }
+}
+@keyframes otp-breathe { from { opacity: 1; } to { opacity: 0.25; } }
+
 /* ---- Real Resolve data: target node, clip image, not-ready state ------------------------------- */
 .node-target { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 8px 10px 14px; border-radius: 16px; background: #141416; min-width: 0; }
 .node-target.compact { height: 84px; box-sizing: border-box; }

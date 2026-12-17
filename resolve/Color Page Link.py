@@ -8,21 +8,30 @@
 # project, timeline, clip, nodes, and how many stills the gallery's current album holds, so the
 # companion sees a Grab Still) and runs the commands it gets back: open the Color page, export the
 # current frame at full resolution for the tablet, set a CDL on a node of a clip. Only Resolve's
-# documented scripting API and Python's standard library are used. It stops when the companion asks
-# (for example after an update, when a newer copy of this script must be started) or when Resolve quits.
+# documented scripting API and Python's standard library are used. It stops when Resolve quits. When
+# the companion is updated and wants a newer link, this loads the newer copy the companion installed
+# in Resolve's Scripts folder and carries on, so an update does not need a click in Resolve. Resolve
+# runs nothing at startup (the free edition has no startup-script hook), so it is started once per
+# Resolve session from the menu.
 import json
 import os
 import time
 import urllib.error
 import urllib.request
 
-LINK_VERSION = 4
+LINK_VERSION = 6
 CFG = os.path.join(os.path.expanduser("~"), ".color-page", "link.json")
 FRAMES = os.path.join(os.path.expanduser("~"), ".color-page", "frames")
 FAST, SLOW = 0.1, 1.0  # seconds between polls while linked / while the companion is away
 GONE_AFTER = 5.0  # seconds without an answer from Resolve before this script decides Resolve has quit
 STILLS_EVERY = 0.3  # seconds between gallery checks
 IDENTITY = {"Slope": "1 1 1", "Offset": "0 0 0", "Power": "1 1 1", "Saturation": "1"}
+
+
+def installed_copy():
+    """Where the companion installs this script (Workspace > Scripts > Color Page Link)."""
+    return os.path.join(os.environ.get("APPDATA", ""), "Blackmagic Design", "DaVinci Resolve", "Support",
+                        "Fusion", "Scripts", "Utility", "Color Page Link.py")
 
 
 def load_cfg():
@@ -148,7 +157,6 @@ def capture(r, cmd):
     info = clip_info(tl, item)
     info["timecode"] = tl.GetCurrentTimecode()
     os.makedirs(FRAMES, exist_ok=True)
-    path = os.path.join(FRAMES, "%s.png" % cmd["id"])
     neutral = cmd.get("neutral")  # {"clip", "node", "restore": CDL} or None
     neutralised = False
     if neutral and neutral.get("clip") == info["id"]:
@@ -156,14 +164,24 @@ def capture(r, cmd):
         if graph and int(neutral["node"]) <= (graph.GetNumNodes() or 0):
             neutralised = bool(item.SetCDL(cdl(neutral["node"], IDENTITY)))
             time.sleep(0.2)  # let Resolve re-render before the export
+    # DPX first: Resolve 21 free writes it as 10-bit RGB; its PNG and TIFF exports are 8-bit. The
+    # companion reads the bit depth that really arrives.
+    ok, path, fmt = False, None, None
     try:
-        ok = project.ExportCurrentFrameAsStill(path)
+        for fmt in ("dpx", "png"):
+            path = os.path.join(FRAMES, "%s.%s" % (cmd["id"], fmt))
+            try:
+                ok = bool(project.ExportCurrentFrameAsStill(path)) and os.path.exists(path)
+            except Exception:
+                ok = False
+            if ok:
+                break
     finally:
         if neutralised:
             item.SetCDL(cdl(neutral["node"], neutral["restore"]))
-    if not ok or not os.path.exists(path):
+    if not ok:
         return {"ok": False, "error": "Resolve could not export the frame"}
-    return {"ok": True, "path": path, "clip": info, "neutralised": neutralised}
+    return {"ok": True, "path": path, "format": fmt, "clip": info, "neutralised": neutralised}
 
 
 def apply(r, cmd, reader):
@@ -195,6 +213,21 @@ def resolve_alive(r):
         return bool(r.GetVersionString())
     except Exception:
         return False
+
+
+def reload_newer(r, want):
+    """The companion was updated and wants link version `want`: run the installed copy if it is that
+    version (the companion keeps it up to date). Returns True once that copy has finished."""
+    try:
+        with open(installed_copy(), "r", encoding="utf-8") as f:
+            source = f.read()
+    except Exception:
+        return False
+    if ("LINK_VERSION = %d\n" % want) not in source or want == LINK_VERSION:
+        return False
+    print("[Color Page Link] the companion was updated; loading link v%d" % want)
+    exec(compile(source, installed_copy(), "exec"), {"__name__": "__main__", "resolve": r})
+    return True
 
 
 def main():
@@ -239,6 +272,8 @@ def main():
                 pass
             continue
         if reply.get("stop"):
+            if reply.get("want") and reload_newer(r, int(reply["want"])):
+                return
             print("[Color Page Link] stopped: %s" % reply.get("reason", "asked by the companion"))
             return
         for cmd in reply.get("commands", []):

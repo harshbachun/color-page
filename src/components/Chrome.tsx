@@ -9,6 +9,7 @@ import { redo, undo, useStore } from '../state/store';
 export const ROUTE_HINT: Record<LinkRoute | 'none', string> = {
   usb: 'Connected to the PC by the USB cable (adb).',
   'wireless-debugging': 'Connected to the PC through wireless debugging (adb over Wi-Fi).',
+  emulator: 'Running in an Android emulator on the PC (adb).',
   wifi: "Connected to the PC over Wi-Fi, at the PC's network address. Plug in USB for faster frames.",
   pc: 'Running on the PC itself (the preview).',
   none: 'Tablet ↔ PC link',
@@ -17,7 +18,7 @@ export const ROUTE_HINT: Record<LinkRoute | 'none', string> = {
 export function RouteIcon({ route, connected, size = 15 }: { route?: LinkRoute; connected: boolean; size?: number }) {
   if (!connected) return <WifiOff size={size} />;
   if (route === 'usb') return <Cable size={size} />;
-  if (route === 'pc') return <Monitor size={size} />;
+  if (route === 'pc' || route === 'emulator') return <Monitor size={size} />;
   return <Wifi size={size} />;
 }
 

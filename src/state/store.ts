@@ -66,6 +66,8 @@ let openGestures = 0; // several fingers can drag several controls at once
 let toastId = 0;
 /** Per clip: the grade and history the tablet had when it moved to another clip's frame. */
 const memory = new Map<string, Pick<State, 'grade' | 'past' | 'future'> & { dirty: boolean }>();
+/** Clips whose grade came back from saved work (after a reload), not yet shown. */
+const restored = new Set<string>();
 
 function emit() { for (const l of listeners) l(); }
 function set(patch: Partial<State>) { state = { ...state, ...patch }; emit(); }
@@ -175,14 +177,74 @@ export function showFrame(info: FrameInfo, pushed: ClipGrade | null) {
     frame: info, loading: null, pushed, before: false,
     ...(sameClip ? {} : kept ?? { grade: gradeFromClip(pushed), past: [], future: [] }),
   });
+  if (kept && restored.delete(info.clipId)) toast('Your unpushed grade for this clip is back');
 }
 
-/** Whether the app can be reloaded on another route (the shell moves it from Wi-Fi to USB) without
- *  losing work: nothing unpushed on any clip, no drag, push or download under way. */
+/** Whether the app can be reloaded on another route now (the Android shell moves it to USB, or to a
+ *  route that answers when this one died): no drag, push or download under way. Unpushed grades are
+ *  not lost by a reload: they are saved first (saveWork) and come back with their clip's frame. */
 export function canMove(): boolean {
-  if (openGestures > 0 || state.pushing || state.loading || isDirty(state)) return false;
-  for (const [clip, m] of memory) if (m.dirty && clip !== state.frame?.clipId) return false;
+  if (openGestures > 0 || state.pushing || state.loading) return false;
+  saveWork();
   return true;
+}
+
+// ---- Unpushed work survives a reload ---------------------------------------------------------------
+// The app reloads when the Android shell moves it to another route (each route is its own address,
+// so it also has its own localStorage), and when the companion is updated. Unpushed grades, with
+// some undo history, are kept outside the page (WorkStore: the shell's storage, or localStorage in a
+// browser) and given back when that clip's frame is shown again.
+
+export interface WorkStore { load(): string | null; save(json: string): void }
+interface SavedClip { grade: Grade; past: Grade[]; future: Grade[] }
+const SAVED_HISTORY = 30, SAVED_CLIPS = 40;
+let workStore: WorkStore | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let savedJson = '';
+
+/** Every clip with unpushed changes, the one in the viewer included. */
+export function unpushedWork(): Record<string, SavedClip> {
+  const out: Record<string, SavedClip> = {};
+  const keep = (g: Pick<State, 'grade' | 'past' | 'future'>): SavedClip =>
+    ({ grade: g.grade, past: g.past.slice(-SAVED_HISTORY), future: g.future.slice(0, SAVED_HISTORY) });
+  for (const [clip, m] of memory) if (m.dirty) out[clip] = keep(m);
+  if (state.frame && isDirty(state)) out[state.frame.clipId] = keep(state);
+  else if (state.frame) delete out[state.frame.clipId];
+  return Object.fromEntries(Object.entries(out).slice(-SAVED_CLIPS));
+}
+
+export function saveWork() {
+  if (!workStore) return;
+  clearTimeout(saveTimer);
+  const json = JSON.stringify({ v: 1, clips: unpushedWork() });
+  if (json === savedJson) return;
+  savedJson = json;
+  try { workStore.save(json); } catch { /* storage full or gone: the grade is still on screen */ }
+}
+
+/** Restores saved work into the per-clip memory and keeps saving it as it changes. */
+export function attachWorkStore(w: WorkStore) {
+  workStore = w;
+  try {
+    const saved = JSON.parse(w.load() || 'null') as { v: number; clips: Record<string, SavedClip> } | null;
+    if (saved?.v === 1) {
+      for (const [clip, c] of Object.entries(saved.clips)) {
+        if (!c?.grade?.wheels || !c.grade.params) continue;
+        memory.set(clip, { grade: c.grade, past: c.past ?? [], future: c.future ?? [], dirty: true });
+        restored.add(clip);
+      }
+    }
+  } catch { /* nothing usable saved */ }
+  let last = state;
+  listeners.add(() => {
+    if (state.grade === last.grade && state.frame === last.frame && state.pushed === last.pushed) return;
+    last = state;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveWork, 400);
+  });
+  if (typeof document === 'undefined') return; // the tests
+  window.addEventListener('pagehide', saveWork);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveWork(); });
 }
 
 export function push() {

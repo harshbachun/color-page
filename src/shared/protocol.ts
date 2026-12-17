@@ -3,17 +3,21 @@
 // message first.
 //
 // Workflow: a frame is sent to the tablet (right-click Resolve's viewer > Grab Still, or "Get frame" on
-// the tablet), at full resolution, as a PNG the tablet fetches over HTTP. The tablet grades it locally,
+// the tablet), at full resolution (10-bit, from Resolve's DPX export), as a PNG the tablet fetches. The tablet grades it locally,
 // live, and nothing reaches Resolve until the user pushes: then Lift, Gamma, Gain, Offset and
 // Saturation are written as an ASC CDL to one node of the frame's clip (src/shared/cdl.ts). That is all
 // Resolve's scripting API allows; see docs/RESOLVE_INTEGRATION.md.
 import type { ParamId, WheelId, WheelValue } from './grade';
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 export const COMPANION_PORT = 47620;
 export const HEALTH_PATH = '/api/health';
+/** Wi-Fi discovery: the Android shell broadcasts this over UDP to COMPANION_PORT and the companion
+ *  answers with its health JSON, so the tablet finds the PC without a typed or remembered address. */
+export const DISCOVERY_PROBE = 'color-page?';
 export const PAIR_PATH = '/api/pair';
-/** GET /api/frame/<id> with `Authorization: Bearer <token>`: the frame's PNG. */
+/** GET /api/frame/<id> with `Authorization: Bearer <token>`: the frame as a PNG, 8 bits per channel, or
+ *  16 when Resolve's export had more than 8 (its DPX is 10-bit). */
 export const FRAME_PATH = '/api/frame/';
 export const WS_PATH = '/ws';
 export const TOKEN_KEY = 'colorPage.token';
@@ -45,6 +49,8 @@ export interface FrameInfo {
   timecode?: string;
   width: number;
   height: number;
+  /** Bits per channel Resolve exported (DPX: 10). Over 8, the PNG served is 16-bit. */
+  bitDepth: 8 | 10 | 16;
   bytes: number;
   /** ms since epoch */
   at: number;
@@ -90,9 +96,9 @@ export interface Session {
   capturing: boolean;
 }
 
-/** How this connection reaches the companion: a USB cable or wireless debugging (both through
- *  `adb reverse`), the PC's Wi-Fi address, or a browser on the PC itself (the preview). */
-export type LinkRoute = 'usb' | 'wireless-debugging' | 'wifi' | 'pc';
+/** How this connection reaches the companion: a USB cable, wireless debugging or an Android emulator
+ *  (all through `adb reverse`), the PC's Wi-Fi address, or a browser on the PC itself (the preview). */
+export type LinkRoute = 'usb' | 'wireless-debugging' | 'emulator' | 'wifi' | 'pc';
 
 export type ServerMessage =
   /** `protocol`: a page built for another protocol reloads itself to get the companion's current app. */

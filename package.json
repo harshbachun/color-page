@@ -1,7 +1,7 @@
 {
   "name": "color-page",
   "private": true,
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "Touch colour-grading companion for DaVinci Resolve's Color page (tablet web app + PC preview).",
   "type": "module",
   "scripts": {
@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",
     "icons": "python -I scripts/render-icons.py",
-    "companion": "node companion/server.ts",
+    "companion": "node companion/run.ts",
     "resolve:install": "node scripts/install-resolve-link.mjs",
     "android:build": "powershell -NoProfile -ExecutionPolicy Bypass -File android/build.ps1",
     "tablet": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/connect-tablet.ps1"

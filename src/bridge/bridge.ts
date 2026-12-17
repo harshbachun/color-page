@@ -1,5 +1,6 @@
 // The tablet UI talks to the PC companion through this interface (implemented in companion.ts).
 import type { ClipGrade, FrameInfo, ResolveState, ServerMessage, Session, LinkRoute } from '../shared/protocol';
+import type { FrameImage } from '../render/renderer';
 
 export type LinkState = 'connecting' | 'connected' | 'offline' | 'unpaired';
 
@@ -36,6 +37,7 @@ export interface Bridge {
   /** Writes the grade to the frame's clip in Resolve; the answer comes as onPushResult. */
   push(frameId: string, grade: ClipGrade): boolean;
   /** Downloads a frame's full-resolution PNG and decodes it. */
-  loadFrame(frame: FrameInfo, onProgress?: (fraction: number) => void): Promise<ImageBitmap>;
+  /** Downloads the frame and decodes it for the GPU: 8-bit by the browser, 16-bit by png16.ts. */
+  loadFrame(frame: FrameInfo, onProgress?: (fraction: number) => void): Promise<FrameImage>;
   dispose(): void;
 }

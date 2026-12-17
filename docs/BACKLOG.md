@@ -7,19 +7,21 @@ Candidate features. Not implemented unless the README says so.
 Done: PC companion with pairing and WebSocket; Resolve link script; full-resolution frames from Grab
 Still or the tablet, graded live on the tablet's GPU with live scopes; push to Resolve; per-clip grades;
 Android shell with USB / wireless debugging / Wi-Fi routes; USB route kept up by the companion
-(`companion/adb.ts`), Wi-Fi to USB hand-over, route shown in the status pill (1.1.1). Removed as having no Resolve route: HDR,
-Curves, Qualifiers, Windows, Temp/Tint/Contrast/Pivot/Color Boost/Shadows/Highlights.
+(`companion/adb.ts`), Wi-Fi to USB hand-over, route shown in the status pill (1.1.1). 1.1.3: 10-bit frames
+(DPX), Wi-Fi discovery, parallel route probes, the app stays up while a route is found, unpushed grades
+survive reloads, self-restarting companion, frames kept across restarts, link self-update. Researched
+and closed: starting the link with Resolve (not possible on free; see docs/RESOLVE_INTEGRATION.md).
+Removed as having no Resolve route: HDR, Curves, Qualifiers, Windows, Temp/Tint/Contrast/Pivot/Color
+Boost/Shadows/Highlights.
 
-1. **Panel-emulation research spike**: can the PC bridge appear to Resolve as a supported colour panel
-   (Tangent Hub / Blackmagic panel)? That is the only route found so far that could bring back Contrast,
-   Pivot, Temp/Tint, HDR and curves.
+1. **Tangent Hub panel emulation** (researched 17 Dec, see docs/RESOLVE_INTEGRATION.md): install Tangent
+   Hub (ask), confirm Resolve 21 free connects, then a Node prototype sending Element encoder events
+   (0xAF) to "DaVinci Resolve". The route to Contrast, Pivot, curves and more.
 2. **Nodes after Color Page's node**: the tablet previews its grade on top of the exported frame, which
    is exact when Color Page's node is the last one. With nodes after it, the preview is approximate.
-3. **Start the link automatically**: Resolve's `Scripts/Utility` needs a menu click each session; check
-   whether a startup-script location exists on the free edition.
-4. **Calibrate Offset**: the Offset wheel's scale against Resolve's (it reaches Resolve as Lift/Gain).
-5. **Touch feel on the real tablet**: wheel size, pinch zoom, frame download time over Wi-Fi.
-6. **Higher bit depth**: Resolve's PNG export is 8-bit; TIFF/DPX exports could feed a 16-bit texture.
+3. **Calibrate Offset**: the Offset wheel's scale against Resolve's (it reaches Resolve as Lift/Gain).
+4. **On the real tablet**: touch feel, Wi-Fi discovery on the real network, 10-bit frame download time
+   over Wi-Fi (~6 MB HD, ~25 MB UHD), Settings blur cost.
 
 ## Candidate features
 

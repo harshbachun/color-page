@@ -83,6 +83,33 @@ nothing can read them back. Latency: the link script polls every 120 ms, so a dr
 - Scripts cannot add items to Resolve's menus. The viewer's right-click menu has **Grab Still**; the clip
   thumbnails' right-click menu does not.
 
+### Formats and bit depth (measured 17 Dec 2026, Resolve 21.0.0.48 free, 1920×1080 timeline)
+
+`ExportCurrentFrameAsStill` picks the format from the file extension:
+
+| Extension | Result | Bits per channel |
+|---|---|---|
+| `.dpx` | written, 8.3 MB, 16 ms | **10** (RGB, filled method A, big-endian, data at 8192) |
+| `.cin` | written, 8.3 MB | 10 |
+| `.tif` | written, 6.2 MB, uncompressed | 8 |
+| `.png` / `.ppm` / `.bmp` | written | 8 |
+| `.jpg` | written, lossy | 8 |
+| `.exr`, `.tiff` | refused (returns False) | |
+
+The DPX matches the 8-bit export within rounding (mean 0.29, max 0.75 of an 8-bit step over the frame;
+1009 distinct 10-bit codes), same orientation and full range. Color Page therefore exports **DPX** (PNG
+as fallback) and serves it to the tablet as a 16-bit PNG; the tablet grades it in half float.
+
+### Starting the link with Resolve (researched 17 Dec 2026): not possible on the free edition
+
+The scripting README (`%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting\README.txt`)
+says Resolve scans the Scripts subfolders (Utility, Comp, Tool, Edit, Color, Deliver) **at startup to list
+them** in Workspace › Scripts; nothing is run. There is no startup folder, external scripting
+(`scriptapp("Resolve")` from another process) is Studio-only, and the only documented flag is `-nogui`.
+Fusion's comp events (OnOpen and so on) only fire on the Fusion page. So the link is started once per
+Resolve session from the menu. What 1.1.3 does instead: after a Color Page update a running link loads
+the newer copy by itself (`{stop, want}` → `exec` of the installed file), so updates need no click.
+
 ## How this repo reaches Resolve (implemented)
 
 `resolve/Color Page Link.py` (installed with `npm run resolve:install`, started from Workspace > Scripts)
@@ -98,21 +125,34 @@ every 0.3 s). It runs the companion's commands:
   timeline, when the tablet pushes;
 - `OpenPage("color")`.
 
-The companion repacks the PNG (lossless, 6.2 MB → 2.4 MB for 1080p) and serves it to the paired tablet,
+The companion turns the DPX into a 16-bit PNG (1080p: ~6 MB; an 8-bit PNG is repacked losslessly,
+6.2 MB → 2.4 MB) and serves it to the paired tablet,
 which grades it with the same CDL on its GPU. Because nothing can be read back, the companion stores what
 it pushed per clip (`~/.color-page/grades.json`). A grade made in Resolve itself on the same node is not
 seen, and is replaced by the next push. Which node is selected in Resolve is not in the API.
 
 ## Routes to real control, to evaluate next
 
-1. **Control-panel protocol emulation.** Resolve drives hardware colour panels in real time: its own
-   Micro/Mini/Advanced panels and Tangent panels (Element, Wave, Ripple) through Tangent Hub.
-   `TangentPanelDaemon.exe` ships in the Resolve folder. If the tablet's PC bridge can present itself as a
-   supported panel, it gets exactly what a Micro Panel has: relative wheel/ring/knob deltas and buttons,
-   with Resolve's own mappings, undo and on-screen feedback. Open questions: whether Tangent publishes a
-   developer SDK for the panel side or only for the application side, licensing, and whether the free
-   edition supports the chosen panel family (to check on Blackmagic's current panel compatibility list). **Not yet researched in
-   depth: the most promising route and the next research task.**
+1. **Control-panel emulation through Tangent Hub (researched 17 Dec 2026; the next thing to build).**
+   - Verified in this PC's Resolve 21 free install: `DaVinciPanelDaemon.exe` is a Tangent Hub client
+     (classes `TangentHubConnection`, `TangentHubInitiateCommand`, `TangentHubUnmanagedButtonDown/Up`,
+     `TangentHubUnmanagedEncoderChangeCommand`, `TangentHubUnmanagedDisplayWrite`): Resolve takes raw
+     panel knob/button events from Hub and maps them itself. (`TangentPanelDaemon.exe` is an older Wave
+     translator; `DaVinciPanelDaemon -t PROX` is an undocumented remote/proxy panel type, port 20321.)
+   - Tangent's Hub protocol (TIPC, TCP 127.0.0.1:64246, 4-byte big-endian length prefix) has
+     `shamUnmanagedButtonDown` 0xAD, `shamUnmanagedButtonUp` 0xAE, `shamUnmanagedEncoderChange` 0xAF
+     (`<appNameLen><appName><panelID><controlID>[float]`), which let one Hub app send panel events to
+     another. CommandPost uses exactly these to emulate a Tangent **Element** panel for Resolve
+     (https://github.com/CommandPost/CommandPost/blob/develop/src/plugins/resolve/tangent/emulation.lua,
+     `src/extensions/hs/tangent.lua`): panel ids 0x000c0001 (trackerballs), 0x000d0001 (MF),
+     0x000e0001 (knobs), 0x000f0001 (buttons), Resolve modes from 0x03000001.
+   - Element's knob pages include Contrast and Pivot; Resolve's Tangent modes cover Curves and HSL.
+     Temp/Tint and HDR on Element in Resolve 21 are unverified.
+   - Needed before building: **Tangent Hub installed** on the PC (free, https://www.tangentwave.co.uk/developer-support/;
+     ask the user), and a check that Resolve 21 *free* connects to it (Hub log, or `netstat` on 64246).
+     Tangent's Android app element-Vs (free sample) drives Resolve through Hub with no code: a quick
+     proof on the tablet. Not confirmed: that the Windows Hub honours the 0xAD-0xAF messages (CommandPost
+     is macOS-only).
 2. **Keyboard/mouse automation** of the Color page (shortcuts, scroll on fields). Works with the free edition,
    but it is fragile and needs Resolve focused. Last resort.
 3. **Scripting API (CDL mode)**: implemented, as above. Real for Lift/Gamma/Gain/Saturation (+ Offset folded in), nothing else.

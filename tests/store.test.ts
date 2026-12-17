@@ -25,7 +25,7 @@ describe('history', () => {
 });
 
 describe('frames', () => {
-  const frame = (id: string, clipId: string) => ({ id, clipId, clipName: clipId, index: 1, count: 2, width: 4, height: 2, bytes: 1, at: 0, source: 'still' as const, neutralised: false });
+  const frame = (id: string, clipId: string) => ({ id, clipId, clipName: clipId, index: 1, count: 2, width: 4, height: 2, bitDepth: 8 as const, bytes: 1, at: 0, source: 'still' as const, neutralised: false });
   it('starts a clip from what was pushed, and keeps each clip\'s unpushed grade', () => {
     const pushed = { wheels: { lift: { y: 0, r: 0, g: 0, b: 0 }, gamma: { y: 0, r: 0, g: 0, b: 0 }, gain: { y: 1, r: 1.2, g: 1, b: 1 }, offset: { y: 25, r: 25, g: 25, b: 25 } }, saturation: 60 };
     showFrame(frame('f1', 'A'), pushed);

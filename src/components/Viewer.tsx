@@ -141,7 +141,7 @@ export function Viewer({ bridge }: { bridge: Bridge }) {
         <div className="viewer-info">
           <span className="vi-clip">{frame.index ? `${frame.index}/${frame.count} · ` : ''}{frame.clipName}</span>
           {frame.timecode && <span className="tnum">{frame.timecode}</span>}
-          <span className="tnum">{frame.width}×{frame.height}</span>
+          <span className="tnum">{frame.width}×{frame.height} · {frame.bitDepth ?? 8}-bit</span>
           {before && <span className="vi-before">Before</span>}
         </div>
       )}

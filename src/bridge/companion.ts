@@ -1,28 +1,33 @@
 // Bridge to the PC companion (companion/server.ts): pairing over HTTP, then one WebSocket.
 // Frames are downloaded over HTTP (FRAME_PATH, Bearer token), not sent over the socket.
-// Follows CodeDeck's client: reconnect back-off 1-2-4-8-15 s, plus a watchdog: a ping every 4 s and,
-// when nothing comes back for 15 s, the socket counts as dead (a route that dies, such as adb reverse
-// when USB or wireless debugging drops, can leave a socket that never closes).
+// Reconnects with a short back-off (1-2-4 s, never longer: a tablet should not sit out a long wait when
+// the PC is back), plus a watchdog: a ping every 2 s and, when nothing comes back for 7 s, the socket
+// counts as dead (a route that dies, such as adb reverse when USB or wireless debugging drops, can
+// leave a socket that never closes). Waking the tablet, coming back online, or the shell asking
+// (colorPageReconnect) retries at once.
 // In the Android app the token is kept by the shell (window.ColorPageShell), not in localStorage: the
 // app may be served from 127.0.0.1 (adb, USB or wireless debugging) or from the PC's Wi-Fi address,
-// and localStorage is per address. After a dead or refused connection the shell is told, so it can
-// switch to whichever route answers.
+// and localStorage is per address. After two failed reconnects the shell is told (lost()) and looks for
+// another route in the background while this keeps retrying; the app stays on screen, and moves only
+// when another route answers (unpushed grades are kept across that reload, see store.ts).
 import {
   FRAME_PATH, PAIR_PATH, PROTOCOL_VERSION, TOKEN_KEY, WS_PATH,
   type ClientMessage, type FrameInfo, type ServerMessage, type LinkRoute,
 } from '../shared/protocol';
 import type { Bridge, BridgeEvents, BridgeStatus } from './bridge';
+import { SAMPLE_W, type FrameImage } from '../render/renderer';
+import type { HalfImage } from '../render/png16';
 
 const ROUTE_LABEL: Record<LinkRoute, string> = {
-  usb: 'PC · USB', 'wireless-debugging': 'PC · Wireless debugging', wifi: 'PC · Wi-Fi', pc: 'PC · This computer',
+  usb: 'PC · USB', 'wireless-debugging': 'PC · Wireless debugging', emulator: 'PC · Emulator', wifi: 'PC · Wi-Fi', pc: 'PC · This computer',
 };
 
-const BACKOFF = [1000, 2000, 4000, 8000, 15000];
-const PING_MS = 4000;
-const DEAD_MS = 15_000;
+const BACKOFF = [1000, 2000, 4000];
+const PING_MS = 2000;
+const DEAD_MS = 7000;
 const HAND_TO_SHELL_AFTER = 2; // failed reconnects before the Android shell looks for another route
 
-interface Shell { getToken(): string; setToken(token: string): void; lost(): void }
+interface Shell { getToken(): string; setToken(token: string): void; lost(): void; found?(): void }
 const shell = (): Shell | undefined => (window as unknown as { ColorPageShell?: Shell }).ColorPageShell;
 
 function loadToken(): string | null {
@@ -39,6 +44,20 @@ function saveToken(token: string | null) {
 }
 const NO_SESSION = { node: 1, frame: null, pushed: null, capturing: false };
 
+/** A 16-bit frame, decoded in a worker (a UHD frame takes a moment; the controls stay smooth). */
+function decode16(file: Uint8Array<ArrayBuffer>): Promise<FrameImage> {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(new URL('../render/png16.worker.ts', import.meta.url), { type: 'module' });
+    w.onmessage = (e: MessageEvent<{ ok: true; img: HalfImage } | { ok: false; error: string }>) => {
+      w.terminate();
+      if (e.data.ok) resolve({ kind: 'half', ...e.data.img });
+      else reject(new Error(`16-bit frame not decoded: ${e.data.error}`));
+    };
+    w.onerror = (e) => { w.terminate(); reject(new Error(`16-bit frame not decoded: ${e.message}`)); };
+    w.postMessage({ file, smallW: SAMPLE_W }, [file.buffer]);
+  });
+}
+
 export function createCompanionBridge(events: BridgeEvents): Bridge {
   const listeners = new Set<() => void>();
   let token = loadToken();
@@ -51,6 +70,7 @@ export function createCompanionBridge(events: BridgeEvents): Bridge {
   let retryTimer = 0, pingTimer = 0;
   let lastHeard = 0;
   let disposed = false;
+  let shellTold = false; // lost() was called for this outage
 
   const set = (patch: Partial<BridgeStatus>) => { status = { ...status, ...patch }; listeners.forEach((l) => l()); };
   const raw = (m: ClientMessage) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
@@ -73,6 +93,7 @@ export function createCompanionBridge(events: BridgeEvents): Bridge {
         case 'auth.ok':
           if (m.protocol !== PROTOCOL_VERSION) { location.reload(); return; } // the companion was updated
           attempt = 0;
+          if (shellTold) { shellTold = false; shell()?.found?.(); }
           set({ link: 'connected', linkLabel: m.route ? ROUTE_LABEL[m.route] : 'PC connected', route: m.route, paired: true, pairError: undefined });
           window.clearTimeout(pingTimer);
           pingTimer = window.setInterval(() => {
@@ -105,15 +126,31 @@ export function createCompanionBridge(events: BridgeEvents): Bridge {
     try { sock.close(); } catch { /* already closed */ }
     window.clearInterval(pingTimer); window.clearTimeout(pingTimer);
     if (disposed || !token) return;
-    if (attempt >= HAND_TO_SHELL_AFTER && shell()?.lost) {
-      set({ link: 'offline', linkLabel: 'Looking for the PC…', route: undefined, resolve: { ...status.resolve, connected: false } });
-      shell()!.lost();
-      return;
-    }
+    const sh = shell();
+    if (attempt >= HAND_TO_SHELL_AFTER && sh?.lost && !shellTold) { shellTold = true; sh.lost(); }
     const wait = BACKOFF[Math.min(attempt++, BACKOFF.length - 1)];
-    set({ link: 'offline', linkLabel: `Reconnecting in ${Math.round(wait / 1000)} s`, route: undefined, resolve: { ...status.resolve, connected: false } });
+    set({
+      link: 'offline', linkLabel: shellTold ? 'Looking for the PC…' : `Reconnecting in ${Math.round(wait / 1000)} s`,
+      route: undefined, resolve: { ...status.resolve, connected: false },
+    });
     retryTimer = window.setTimeout(connect, wait);
   }
+
+  /** Try now instead of waiting out the back-off (the tablet woke up, the network came back, or the
+   *  Android shell found this route answering again). A live socket is checked with a ping instead. */
+  function retryNow() {
+    if (disposed || !token) return;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      if (Date.now() - lastHeard > DEAD_MS) dropped(ws); else raw({ type: 'ping' });
+      return;
+    }
+    if (ws && ws.readyState === WebSocket.CONNECTING) return;
+    attempt = Math.min(attempt, 1);
+    connect();
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') retryNow(); });
+  window.addEventListener('online', retryNow);
+  (window as unknown as { colorPageReconnect: () => void }).colorPageReconnect = retryNow;
 
   async function pair(code: string): Promise<boolean> {
     try {
@@ -168,9 +205,17 @@ export function createCompanionBridge(events: BridgeEvents): Bridge {
         got += value.length;
         onProgress?.(Math.min(1, got / total));
       }
+      if (frame.bitDepth > 8) { // a 16-bit PNG
+        const file = new Uint8Array(got);
+        let at = 0;
+        for (const p of parts) { file.set(p, at); at += p.length; }
+        parts.length = 0;
+        return decode16(file);
+      }
       // No colour management: the shader must see Resolve's code values as they are.
-      return createImageBitmap(new Blob(parts, { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+      const bitmap = await createImageBitmap(new Blob(parts, { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+      return { kind: 'bitmap', bitmap } satisfies FrameImage;
     },
-    dispose() { disposed = true; ws?.close(); listeners.clear(); },
+    dispose() { disposed = true; window.clearTimeout(retryTimer); ws?.close(); listeners.clear(); },
   };
 }
