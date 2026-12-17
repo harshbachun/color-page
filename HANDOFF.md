@@ -1,7 +1,18 @@
 # Color Page: handoff (17 Dec 2026)
 
 Read this first, then `README.md` and `docs/`. Everything below was true at tag `v1.1.2`, the latest
-release (17 Dec 2026).
+release (17 Dec 2026). `main` = `origin/main`, nothing uncommitted (`Welcome.md` is Obsidian's
+starter note, deliberately untracked).
+
+## Right now (start here)
+
+- **Nothing is running.** The companion is stopped; start it with `npm run companion` (port 47620).
+  Then Resolve needs **Workspace › Scripts › Color Page Link** run again, and the tablet reconnects
+  by itself (USB route is set up by the companion; otherwise Wi-Fi).
+- `dist/` may be stale after a pull: run `npm install` (1.1.2 added `@material/web`) and `npm run build`
+  before starting the companion, or the tablet gets the old web app.
+- No open request. Things worth offering, none started: check the new Settings on the real tablet
+  (blur smoothness), install the 1.1.2 APK (fixes the "1.0-beta" name), Offset calibration.
 
 ## What it is
 

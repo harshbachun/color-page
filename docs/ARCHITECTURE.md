@@ -59,7 +59,8 @@ Inspected: `C:\Users\harsh\Documents\Obsidian\VS Code Tablet Companion` (CodeDec
 | `components/ColorWheel.tsx` | Wheel: relative puck drag, master jog strip, master arc, YRGB readouts, double-tap / reset / long-press entry |
 | `components/ParamControl.tsx` | Scrub tile (Saturation) |
 | `components/NumericPad.tsx` | Keypad sheet for exact values |
-| `components/Chrome.tsx` | Top bar, workspace switcher, toolbar, clip image, target-node picker, settings, toast |
+| `components/Chrome.tsx` | Top bar (route pill), target-node picker, toast; route icon/hint helpers |
+| `components/settings/` | Settings dialog in Material 3 components (`@material/web`), M3 dark theme, dimmed + blurred scrim; its own lazy chunk, prefetched when idle |
 | `components/OneTimeCode.tsx` | CodeDeck's pairing code field (Bencho, MIT) |
 | `workspaces/Grade.tsx`, `Scopes.tsx` | The grading screen: viewer and two live scopes; wheels, Saturation, target node, Push |
 | `preview/frame.ts` | PC-only tablet frame (served at `/preview/`, never built into `dist/`) |
@@ -75,6 +76,8 @@ Inspected: `C:\Users\harsh\Documents\Obsidian\VS Code Tablet Companion` (CodeDec
 5. **Only controls with a route to Resolve are shown.** HDR, Curves, Qualifiers, Windows and the other
    Primaries parameters were removed from the app (they were simulated); see the backlog.
 6. **The companion is the source of truth for each clip's grade**, because Resolve's API cannot read it back.
-6. **Preview frame is a separate page.** The tablet loads `/`; the frame loads `/?frame` in an iframe.
+7. **Preview frame is a separate page.** The tablet loads `/`; the frame loads `/?frame` in an iframe.
    Removing the frame is just opening `/` on the device.
-7. **No state library, no CSS framework.** Three runtime dependencies: react, react-dom, lucide-react.
+8. **No state library, no CSS framework.** Runtime dependencies: react, react-dom, lucide-react, and
+   `@material/web` (1.1.2, Settings only: the user asked for real Material 3 components; only the
+   components used are imported, and they load with Settings, not with the app). The companion adds `ws`.
